@@ -273,11 +273,22 @@ fun AddContactScreen(ui: Ui, vm: MainViewModel) {
     val scanner = rememberLauncherForActivityResult(ScanContract()) { r ->
         r.contents?.let { vm.addScanned(name, it) }
     }
+    val showingQr = ui.add.invite != null && row?.ready != true
+    var confirmRemove by remember { mutableStateOf(false) }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(tr("Ajouter un contact", "Add a contact")) },
-                navigationIcon = { IconButton(onClick = { vm.goContacts() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Retour", "Back")) } },
+                navigationIcon = { IconButton(onClick = { vm.addBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Retour", "Back")) } },
+                actions = {
+                    if (showingQr) {
+                        var menu by remember { mutableStateOf(false) }
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Options") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text(tr("Supprimer le contact", "Delete the contact")) }, onClick = { menu = false; confirmRemove = true })
+                        }
+                    }
+                },
             )
         },
     ) { pad ->
@@ -335,6 +346,14 @@ fun AddContactScreen(ui: Ui, vm: MainViewModel) {
                 }
             }
         }
+    }
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            confirmButton = { TextButton(onClick = { confirmRemove = false; vm.removeContact(ui.add.name) }) { Text(tr("Supprimer", "Delete")) } },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text(tr("Annuler", "Cancel")) } },
+            text = { Text(tr("Supprimer le contact ?", "Delete the contact?")) },
+        )
     }
     Messages(ui, vm)
 }

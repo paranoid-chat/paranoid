@@ -57,7 +57,6 @@ import kotlinx.coroutines.withContext
 
 private class Topic(
     val title: String,
-    val summary: String,
     val simple: String,
     val tech: String? = null,
     val diagram: (@Composable () -> Unit)? = null,
@@ -89,7 +88,6 @@ fun LearnScreen(ui: Ui, vm: MainViewModel) {
                 TOPICS.forEachIndexed { i, t ->
                     ListItem(
                         headlineContent = { Text(t.title) },
-                        supportingContent = { Text(t.summary) },
                         modifier = Modifier.clickable { open = i },
                     )
                     HorizontalDivider()
@@ -141,7 +139,7 @@ private fun LiveInfo(ui: Ui, vm: MainViewModel) {
     val ctx = LocalContext.current
     val protection by produceState("…") { value = withContext(Dispatchers.IO) { vm.keyProtection() } }
     val signer = androidx.compose.runtime.remember { apkSigner(ctx) }
-    Text(tr("Ces valeurs sont lues sur ce téléphone à l'instant. Elles ne sont pas secrètes, mais à ne montrer qu'à qui en a besoin.", "These values are read on this phone right now. They are not secret, but should only be shown to whoever needs them."),
+    Text(tr("Ces valeurs sont lues sur ce téléphone à l'instant. Elles ne sont pas secrètes, mais à ne montrer qu'à ceux qui ont le besoin d'en connaître.", "These values are read on this phone right now. They are not secret, but should only be shown to those with a need to know."),
         style = MaterialTheme.typography.bodyMedium)
     Info(tr("Mon empreinte de sécurité", "My safety fingerprint"), ui.mySafety,
         tr("Le contact doit voir exactement cette suite pour cette identité. 10 premiers octets de SHA-256 de la clé d'identité.", "The contact must see exactly this sequence for this identity. First 10 bytes of the SHA-256 of the identity key."))
@@ -272,7 +270,6 @@ private fun Line(content: @Composable RowScope.() -> Unit) =
 private val TOPICS: List<Topic> get() = listOf(
     Topic(
         title = tr("Glossaire", "Glossary"),
-        summary = tr("Les mots techniques, en une phrase", "Technical words, in one sentence"),
         simple = tr(
             "AES-256-GCM : chiffrement symétrique (même clé pour chiffrer et déchiffrer) qui détecte aussi toute modification.\n\n" +
                 "Argon2id : transforme un code en clé, en exigeant beaucoup de mémoire et de calcul, pour ralentir qui essaie tous les codes.\n\n" +
@@ -320,7 +317,6 @@ private val TOPICS: List<Topic> get() = listOf(
     ),
     Topic(
         title = tr("L'identité : les clés", "Identity: the keys"),
-        summary = tr("Pas de compte : une paire de clés créée sur le téléphone", "No account: a key pair created on the phone"),
         diagram = {
             Line {
                 N(tr("Clé privée\n(secrète, reste\ndans le téléphone)", "Private key\n(secret, stays\non the phone)"), Kind.SECRET)
@@ -364,7 +360,6 @@ private val TOPICS: List<Topic> get() = listOf(
     ),
     Topic(
         title = tr("Appairage et empreinte", "Pairing and fingerprint"),
-        summary = tr("Un seul scan, en face à face, puis une vérification à voix haute", "A single scan, face to face, then an out-loud check"),
         diagram = {
             Line {
                 N(tr("A affiche\nson QR", "A shows\nits QR"), Kind.ME)
@@ -415,7 +410,6 @@ private val TOPICS: List<Topic> get() = listOf(
     ),
     Topic(
         title = tr("Le relais", "The relay"),
-        summary = tr("Une boîte aux lettres qui ne peut rien lire", "A mailbox that cannot read anything"),
         diagram = {
             Line {
                 N("A", Kind.ME, 1f)
@@ -467,7 +461,6 @@ private val TOPICS: List<Topic> get() = listOf(
     ),
     Topic(
         title = tr("Le chiffrement des messages", "Message encryption"),
-        summary = tr("Une clé neuve pour chaque message", "A new key for every message"),
         diagram = {
             Line {
                 N(tr("clé 1", "key 1"), Kind.SECRET, 1f); Arrow(); N(tr("clé 2", "key 2"), Kind.SECRET, 1f); Arrow()
@@ -514,7 +507,6 @@ private val TOPICS: List<Topic> get() = listOf(
     ),
     Topic(
         title = tr("Les codes et le code de destruction", "The codes and the destruction code"),
-        summary = tr("Le code de destruction, et ce qu'il fait", "The destruction code, and what it does"),
         diagram = {
             Line {
                 N(tr("Code de\ndéverrouillage", "Unlock\ncode"), Kind.ME)
@@ -563,7 +555,6 @@ private val TOPICS: List<Topic> get() = listOf(
     ),
     Topic(
         title = tr("Stockage sur le téléphone", "Storage on the phone"),
-        summary = tr("Trois couches de chiffrement, aucune sauvegarde", "Three layers of encryption, no backup"),
         diagram = {
             Layer(tr("Puce de sécurité du téléphone (Keystore) : la clé ne peut pas en sortir", "Phone security chip (Keystore): the key cannot leave it"), Kind.RELAY) {
                 Layer(tr("Coffre à deux codes (Argon2id)", "Two-code vault (Argon2id)"), Kind.ME) {
@@ -612,7 +603,6 @@ private val TOPICS: List<Topic> get() = listOf(
     ),
     Topic(
         title = tr("Pas de notifications", "No notifications"),
-        summary = tr("Les messages arrivent quand l'appli est ouverte", "Messages arrive when the app is open"),
         diagram = {
             Line {
                 N(tr("Appli ouverte\net déverrouillée", "App open\nand unlocked"), Kind.ME)
@@ -646,7 +636,6 @@ private val TOPICS: List<Topic> get() = listOf(
     ),
     Topic(
         title = tr("Changer de relais", "Changing relay"),
-        summary = tr("Volontairement simple : on repart de zéro", "Deliberately simple: start from scratch"),
         diagram = {
             Line {
                 N(tr("Ancien relais", "Old relay"), Kind.RELAY)
@@ -659,10 +648,10 @@ private val TOPICS: List<Topic> get() = listOf(
             Node(tr("Les contacts", "The contacts"), Kind.PEER)
         },
         simple = tr(
-            "Il n'y a pas de migration : moins de code, c'est moins de failles possibles. Changer de relais efface donc tout.\n\n" +
+            "Pas de relais maillés, pour réduire la surface d'attaque au minimum et permettre à un nœud privé de n'exposer que le nécessaire.\n\n" +
                 "Avant d'effacer, l'appli teste le nouveau relais, puis prévient chaque contact. Ensuite, il faut choisir de nouveaux codes " +
                 "et refaire l'appairage avec chacun.",
-            "There is no migration: less code means fewer possible flaws. Changing relay therefore erases everything.\n\n" +
+            "No meshed relays, to keep the attack surface to a minimum and let a private node expose only what is necessary.\n\n" +
                 "Before erasing, the app tests the new relay, then notifies every contact. Then new codes must be chosen " +
                 "and pairing redone with each contact.",
         ),
@@ -687,7 +676,6 @@ private val TOPICS: List<Topic> get() = listOf(
     ),
     Topic(
         title = tr("Limites et menaces", "Limits and threats"),
-        summary = tr("Ce contre quoi Paranoid protège, et ce contre quoi il ne peut rien", "What Paranoid protects against, and what it cannot help with"),
         simple = tr(
             "Paranoid protège contre :\n" +
                 "• un relais curieux ou piraté : il ne lit rien ;\n" +
@@ -725,7 +713,6 @@ private val TOPICS: List<Topic> get() = listOf(
     ),
     Topic(
         title = tr("Vérifier soi-même", "Check for yourself"),
-        summary = tr("Ne pas croire sur parole : comment contrôler", "Don't take it on trust: how to check"),
         simple = tr(
             "1. Les empreintes des contacts : les comparer à voix haute, en face à face (voir « Appairage et empreinte »).\n\n" +
                 "2. Le relais : depuis un PC, cette commande affiche l'empreinte de son certificat, à comparer avec « Mes infos en direct » :\n" +

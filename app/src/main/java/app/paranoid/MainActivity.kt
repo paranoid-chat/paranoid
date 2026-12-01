@@ -47,7 +47,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             ParanoidTheme { NoPersonalizedLearning {
                 val ui by vm.ui.collectAsStateWithLifecycle()
-                BackHandler(enabled = ui.screen is Screen.Chat || ui.screen is Screen.AddContact || ui.screen is Screen.ChangeCodes ||
+                BackHandler(enabled = ui.screen is Screen.AddContact) { vm.addBack() }
+                BackHandler(enabled = ui.screen is Screen.Chat || ui.screen is Screen.ChangeCodes ||
                     ui.screen is Screen.ChangeRelay || ui.screen is Screen.Learn || ui.screen is Screen.Settings || ui.screen is Screen.MyInfo || ui.screen is Screen.Donation) {
                     vm.goContacts()
                 }

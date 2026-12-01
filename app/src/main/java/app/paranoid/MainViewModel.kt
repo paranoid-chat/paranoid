@@ -171,6 +171,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun goAdd() = _ui.update { it.copy(screen = Screen.AddContact, add = AddFlow(), error = null, info = null) }
 
+    fun addBack() {
+        val a = _ui.value.add
+        val c = messenger?.state?.contacts?.get(a.name)
+        if (a.invite != null && c?.ready != true) {
+            _ui.update { it.copy(add = AddFlow(a.name, null), error = null, info = null) }
+        } else {
+            goContacts()
+        }
+    }
+
     fun openChat(name: String) = viewModelScope.launch(Dispatchers.IO) {
         val c = messenger?.state?.contacts?.get(name)
         if (c != null && !c.ready && !c.burned) {
@@ -354,6 +364,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun addScanned(name: String, invite: String) = action {
         val m = messenger ?: return@action
+        m.state.contacts[name.trim()]?.let { if (it.ik == null) m.removeContact(it.name) }
         val c = m.join(name, invite)
         val sn = safetyNumber(c.ik!!)
         _ui.update {

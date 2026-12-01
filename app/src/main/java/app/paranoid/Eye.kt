@@ -68,8 +68,8 @@ fun EyeLogo(modifier: Modifier = Modifier) {
         while (true) withFrameMillis { ms = it - start }
     }
     Canvas(modifier.aspectRatio(1f).semantics { contentDescription = "Paranoid" }) {
-        val lids = keyframes(ms, 1000, 9000, BLINK, EASE)
-        val iris = keyframes(ms, 1500, 11000, GLANCE, EASE_IN_OUT)
+        val lids = keyframes(ms, 300, 9000, BLINK, EASE)
+        val iris = keyframes(ms, 500, 11000, GLANCE, EASE_IN_OUT)
         scale(size.minDimension / 400f, pivot = Offset.Zero) { drawEye(lids, iris) }
     }
 }
