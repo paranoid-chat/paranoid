@@ -2,7 +2,7 @@ name: Android
 
 on:
   push:
-    branches: [main]
+    branches: [main, "test/**"]
     paths-ignore: ["relay/**", "site/**", "images/**", ".github/workflows/images.yml", "**.md"]
   workflow_dispatch:
 
@@ -74,6 +74,9 @@ jobs:
           mv app/build/outputs/apk/full/release/app-full-release.apk "paranoid-$v-${GITHUB_SHA::7}.apk"
           mv app/build/outputs/bundle/playRelease/app-play-release.aab "paranoid-play-$v-${GITHUB_SHA::7}.aab"
           sha256sum paranoid-*.apk paranoid-play-*.aab | tee SHA256SUMS
+          mkdir -p mapping
+          cp app/build/outputs/mapping/fullRelease/mapping.txt mapping/mapping-full.txt
+          cp app/build/outputs/mapping/playRelease/mapping.txt mapping/mapping-play.txt
 
       - uses: actions/upload-artifact@v4
         with:
@@ -82,6 +85,7 @@ jobs:
             paranoid-*.apk
             paranoid-play-*.aab
             SHA256SUMS
+            mapping/
           retention-days: 14
 
       - name: Release GitHub

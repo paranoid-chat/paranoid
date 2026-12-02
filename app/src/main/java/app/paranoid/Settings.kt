@@ -12,8 +12,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import android.app.Activity
 import android.app.LocaleManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.os.Build
 import android.os.LocaleList
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.AlertDialog
@@ -59,8 +62,25 @@ private fun historyLabel(i: Int): String = when (i) {
 
 private fun stepOf(seconds: Long): Int = HISTORY_SECONDS.indexOf(seconds).coerceAtLeast(0)
 
+private const val LANG_PREFS = "paranoid_lang"
+
+fun storedEnglish(ctx: Context): Boolean? =
+    if (Build.VERSION.SDK_INT >= 33) null
+    else ctx.getSharedPreferences(LANG_PREFS, Context.MODE_PRIVATE).getString("lang", null)?.let { it == "en" }
+
 fun setAppLanguage(ctx: Context, english: Boolean) {
-    ctx.getSystemService(LocaleManager::class.java).applicationLocales = LocaleList.forLanguageTags(if (english) "en" else "fr")
+    if (Build.VERSION.SDK_INT >= 33) {
+        ctx.getSystemService(LocaleManager::class.java).applicationLocales = LocaleList.forLanguageTags(if (english) "en" else "fr")
+    } else {
+        ctx.getSharedPreferences(LANG_PREFS, Context.MODE_PRIVATE).edit().putString("lang", if (english) "en" else "fr").commit()
+        ctx.findActivity()?.recreate()
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable

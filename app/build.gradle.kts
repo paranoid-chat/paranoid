@@ -13,10 +13,10 @@ android {
 
     defaultConfig {
         applicationId = "app.paranoid"
-        minSdk = 33
+        minSdk = 29
         targetSdk = 36
-        versionCode = 22
-        versionName = "1.3.8"
+        versionCode = 23
+        versionName = "1.3.9"
     }
 
     signingConfigs {
@@ -54,7 +54,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 

@@ -165,10 +165,12 @@ private fun Info(label: String, value: String, help: String?) {
 }
 
 private fun apkSigner(ctx: Context): String = runCatching {
-    val info = ctx.packageManager.getPackageInfo(
-        ctx.packageName,
-        PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
-    )
+    val info = if (android.os.Build.VERSION.SDK_INT >= 33) {
+        ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+    } else {
+        @Suppress("DEPRECATION")
+        ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+    }
     val signers = info.signingInfo?.apkContentsSigners
     if (signers.isNullOrEmpty()) tr("inconnue", "unknown") else signers.joinToString("\n") { formatFingerprint(sha256(it.toByteArray())) }
 }.getOrDefault(tr("inconnue", "unknown"))

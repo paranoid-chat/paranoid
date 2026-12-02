@@ -1,6 +1,7 @@
 package app.paranoid
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
@@ -21,6 +22,7 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 
 class StateStore(context: Context) {
+    private val strongBoxFeature = context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
     enum class Status { EMPTY, LEGACY, LOCKED }
 
     sealed interface UnlockResult {
@@ -140,7 +142,17 @@ class StateStore(context: Context) {
     fun keyProtection(): String {
         val key = keyStore().getKey(ALIAS, null) as? SecretKey ?: return "clé absente"
         val info = SecretKeyFactory.getInstance(key.algorithm, "AndroidKeyStore").getKeySpec(key, KeyInfo::class.java) as KeyInfo
-        return when (info.securityLevel) {
+        val level = if (android.os.Build.VERSION.SDK_INT >= 31) {
+            info.securityLevel
+        } else {
+            @Suppress("DEPRECATION")
+            when {
+                !info.isInsideSecureHardware -> KeyProperties.SECURITY_LEVEL_SOFTWARE
+                strongBoxFeature -> KeyProperties.SECURITY_LEVEL_STRONGBOX
+                else -> KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT
+            }
+        }
+        return when (level) {
             KeyProperties.SECURITY_LEVEL_STRONGBOX -> tr("StrongBox (puce de sécurité dédiée)", "StrongBox (dedicated security chip)")
             KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> tr("TEE (zone sécurisée du processeur)", "TEE (processor secure area)")
             KeyProperties.SECURITY_LEVEL_SOFTWARE -> tr("Logiciel (pas de matériel sécurisé)", "Software (no secure hardware)")
