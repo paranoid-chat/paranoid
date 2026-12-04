@@ -85,6 +85,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -515,6 +516,8 @@ fun SetCodesScreen(migrating: Boolean, ui: Ui, vm: MainViewModel) {
     var u2 by remember { mutableStateOf("") }
     var d1 by remember { mutableStateOf("") }
     var d2 by remember { mutableStateOf("") }
+    var step by remember { mutableStateOf(1) }
+    BackHandler(enabled = step == 2) { step = 1 }
     Surface(Modifier.fillMaxSize()) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)).padding(24.dp),
@@ -522,19 +525,24 @@ fun SetCodesScreen(migrating: Boolean, ui: Ui, vm: MainViewModel) {
         ) {
             Spacer(Modifier.height(32.dp))
             Text(tr("Les deux codes", "The two codes"), style = MaterialTheme.typography.headlineSmall)
-            if (migrating) Text(tr("Nouvelle version : Paranoid est désormais protégé par un code.", "New version: Paranoid is now protected by a code."))
-            Text(tr("Code de déverrouillage : ouvre l'appli. Au moins ${vm.minCode} caractères.", "Unlock code: opens the app. At least ${vm.minCode} characters."))
-            CodeField(u1, { u1 = it }, tr("Code de déverrouillage", "Unlock code"))
-            CodeField(u2, { u2 = it }, tr("Confirmer le code de déverrouillage", "Confirm the unlock code"))
-            HorizontalDivider()
-            Text(tr("Code de destruction : saisi à la place du code normal, il alerte tous les contacts, " +
-                "détruit la clé privée et efface tout.", "Destruction code: entered instead of the normal code, it alerts all contacts, " +
-                "destroys the private key and erases everything."),
-                color = MaterialTheme.colorScheme.error)
-            CodeField(d1, { d1 = it }, tr("Code de destruction", "Destruction code"))
-            CodeField(d2, { d2 = it }, tr("Confirmer le code de destruction", "Confirm the destruction code"))
-            Button(onClick = { vm.setCodes(u1, u2, d1, d2) }, enabled = !ui.busy, modifier = Modifier.fillMaxWidth()) {
-                Text(if (ui.busy) tr("Chiffrement…", "Encrypting…") else tr("Enregistrer", "Save"))
+            if (step == 1) {
+                if (migrating) Text(tr("Nouvelle version : Paranoid est désormais protégé par un code.", "New version: Paranoid is now protected by a code."))
+                Text(tr("Code de déverrouillage : ouvre l'appli. Au moins ${vm.minCode} caractères.", "Unlock code: opens the app. At least ${vm.minCode} characters."))
+                CodeField(u1, { u1 = it }, tr("Code de déverrouillage", "Unlock code"))
+                CodeField(u2, { u2 = it }, tr("Confirmer le code de déverrouillage", "Confirm the unlock code"))
+                Button(onClick = { if (vm.checkUnlockCode(u1, u2, new = false)) step = 2 }, enabled = !ui.busy, modifier = Modifier.fillMaxWidth()) {
+                    Text(tr("Continuer", "Continue"))
+                }
+            } else {
+                Text(tr("Code de destruction : saisi à la place du code normal, il alerte tous les contacts, " +
+                    "détruit la clé privée et efface tout.", "Destruction code: entered instead of the normal code, it alerts all contacts, " +
+                    "destroys the private key and erases everything."),
+                    color = MaterialTheme.colorScheme.error)
+                CodeField(d1, { d1 = it }, tr("Code de destruction", "Destruction code"))
+                CodeField(d2, { d2 = it }, tr("Confirmer le code de destruction", "Confirm the destruction code"))
+                Button(onClick = { vm.setCodes(u1, u2, d1, d2) }, enabled = !ui.busy, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (ui.busy) tr("Chiffrement…", "Encrypting…") else tr("Enregistrer", "Save"))
+                }
             }
             Text(tr("Aucun moyen de récupérer un code oublié.", "A forgotten code cannot be recovered."), style = MaterialTheme.typography.bodySmall)
         }
@@ -571,11 +579,13 @@ fun ChangeCodesScreen(ui: Ui, vm: MainViewModel) {
     var u2 by remember { mutableStateOf("") }
     var d1 by remember { mutableStateOf("") }
     var d2 by remember { mutableStateOf("") }
+    var step by remember { mutableStateOf(1) }
+    BackHandler(enabled = step == 2) { step = 1 }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(tr("Modification des codes", "Change codes")) },
-                navigationIcon = { IconButton(onClick = { vm.goContacts() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Retour", "Back")) } },
+                navigationIcon = { IconButton(onClick = { if (step == 2) step = 1 else vm.goContacts() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("Retour", "Back")) } },
             )
         },
     ) { pad ->
@@ -584,22 +594,29 @@ fun ChangeCodesScreen(ui: Ui, vm: MainViewModel) {
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            CodeField(cur, { cur = it }, tr("Code actuel", "Current code"))
-            HorizontalDivider()
-            Text(tr("Nouveau code de déverrouillage (au moins ${vm.minCode} caractères).", "New unlock code (at least ${vm.minCode} characters)."))
-            CodeField(u1, { u1 = it }, tr("Nouveau code de déverrouillage", "New unlock code"))
-            CodeField(u2, { u2 = it }, tr("Confirmer le nouveau code de déverrouillage", "Confirm the new unlock code"))
-            HorizontalDivider()
-            Text(tr("Nouveau code de destruction : saisi à la place du code normal, il alerte tous les contacts, " +
-                "détruit la clé privée et efface tout.", "New destruction code: entered instead of the normal code, it alerts all contacts, " +
-                "destroys the private key and erases everything."), color = MaterialTheme.colorScheme.error)
-            CodeField(d1, { d1 = it }, tr("Nouveau code de destruction", "New destruction code"))
-            CodeField(d2, { d2 = it }, tr("Confirmer le nouveau code de destruction", "Confirm the new destruction code"))
-            Button(
-                onClick = { vm.changeCodes(cur, u1, u2, d1, d2); cur = ""; u1 = ""; u2 = ""; d1 = ""; d2 = "" },
-                enabled = cur.isNotEmpty() && !ui.busy,
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(if (ui.busy) tr("Chiffrement…", "Encrypting…") else tr("Enregistrer", "Save")) }
+            if (step == 1) {
+                CodeField(cur, { cur = it }, tr("Code actuel", "Current code"))
+                HorizontalDivider()
+                Text(tr("Nouveau code de déverrouillage (au moins ${vm.minCode} caractères).", "New unlock code (at least ${vm.minCode} characters)."))
+                CodeField(u1, { u1 = it }, tr("Nouveau code de déverrouillage", "New unlock code"))
+                CodeField(u2, { u2 = it }, tr("Confirmer le nouveau code de déverrouillage", "Confirm the new unlock code"))
+                Button(
+                    onClick = { if (vm.checkUnlockCode(u1, u2, new = true)) step = 2 },
+                    enabled = cur.isNotEmpty() && !ui.busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(tr("Continuer", "Continue")) }
+            } else {
+                Text(tr("Nouveau code de destruction : saisi à la place du code normal, il alerte tous les contacts, " +
+                    "détruit la clé privée et efface tout.", "New destruction code: entered instead of the normal code, it alerts all contacts, " +
+                    "destroys the private key and erases everything."), color = MaterialTheme.colorScheme.error)
+                CodeField(d1, { d1 = it }, tr("Nouveau code de destruction", "New destruction code"))
+                CodeField(d2, { d2 = it }, tr("Confirmer le nouveau code de destruction", "Confirm the new destruction code"))
+                Button(
+                    onClick = { vm.changeCodes(cur, u1, u2, d1, d2); cur = ""; u1 = ""; u2 = ""; d1 = ""; d2 = ""; step = 1 },
+                    enabled = cur.isNotEmpty() && !ui.busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (ui.busy) tr("Chiffrement…", "Encrypting…") else tr("Enregistrer", "Save")) }
+            }
         }
     }
     Messages(ui, vm)

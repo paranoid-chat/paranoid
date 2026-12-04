@@ -202,6 +202,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(screen = Screen.SetCodes(migrating = false)) }
     }
 
+    fun checkUnlockCode(unlock: String, unlockAgain: String, new: Boolean): Boolean {
+        val err = when {
+            unlock != unlockAgain ->
+                if (new) tr("les deux saisies du nouveau code de déverrouillage diffèrent", "the two entries of the new unlock code differ")
+                else tr("les deux saisies du code de déverrouillage diffèrent", "the two entries of the unlock code differ")
+            unlock.length < minCode ->
+                tr("le code de déverrouillage doit faire au moins $minCode caractères", "the unlock code must be at least $minCode characters long")
+            else -> null
+        }
+        _ui.update { it.copy(error = err, info = null) }
+        return err == null
+    }
+
     fun setCodes(unlock: String, unlockAgain: String, duress: String, duressAgain: String) = action {
         require(unlock == unlockAgain) { tr("les deux saisies du code de déverrouillage diffèrent", "the two entries of the unlock code differ") }
         require(duress == duressAgain) { tr("les deux saisies du code de destruction diffèrent", "the two entries of the destruction code differ") }

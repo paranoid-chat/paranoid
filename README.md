@@ -16,7 +16,7 @@ Site : [getparanoid.fr](https://getparanoid.fr)
 - **Relais au choix** : un relais public de l'annuaire ou votre propre relais, épinglé par l'empreinte de son certificat.
 - **Historique local réglable**, de 24 heures à illimité.
 - **Aucune notification, aucune sauvegarde, clavier sans apprentissage.**
-- Français et anglais. Android 13 minimum.
+- Français et anglais. Android 10 minimum.
 
 ## Limites connues
 
@@ -72,7 +72,7 @@ Website: [getparanoid.fr](https://getparanoid.fr/en/)
 - **Relay of your choice**: a public relay from the directory or your own, pinned by its certificate fingerprint.
 - **Adjustable local history**, from 24 hours to unlimited.
 - **No notifications, no backups, no keyboard learning.**
-- French and English. Android 13 or later.
+- French and English. Android 10 or later.
 
 ## Known limitations
 
