@@ -6,8 +6,10 @@ import java.net.URI
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSession
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.X509TrustManager
 
@@ -39,6 +41,15 @@ class RelayClient(private val ref: RelayRef, private val timeoutMs: Int = 20_000
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
     }
 
+    private class PinnedHostnameVerifier(private val fp: ByteArray) : HostnameVerifier {
+        override fun verify(hostname: String?, session: SSLSession?): Boolean {
+            val leaf = runCatching { session?.peerCertificates?.firstOrNull() }.getOrNull() ?: return false
+            return constantTimeEquals(sha256(leaf.encoded), fp)
+        }
+    }
+
+    private val hostnameVerifier = PinnedHostnameVerifier(ref.fp.copyOf())
+
     private val socketFactory: SSLSocketFactory by lazy {
         SSLContext.getInstance("TLSv1.3").apply {
             init(null, arrayOf(PinningTrustManager(ref.fp.copyOf())), SecureRandom())
@@ -51,7 +62,7 @@ class RelayClient(private val ref: RelayRef, private val timeoutMs: Int = 20_000
         val conn = URI(base + pathQuery).toURL().openConnection() as HttpsURLConnection
         try {
             conn.sslSocketFactory = socketFactory
-            conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+            conn.hostnameVerifier = hostnameVerifier
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             conn.useCaches = false
