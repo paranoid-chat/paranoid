@@ -63,7 +63,8 @@ object RelayDirectory {
         var leaf: ByteArray? = null
         val capture = object : X509TrustManager {
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                leaf = chain?.firstOrNull()?.encoded ?: throw CertificateException("aucun certificat")
+                leaf = chain?.firstOrNull()?.encoded
+                throw CertificateException("certificat lu, connexion interrompue")
             }
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = throw CertificateException("non utilisé")
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
@@ -74,6 +75,8 @@ object RelayDirectory {
             sock.soTimeout = timeoutMs
             sock.connect(java.net.InetSocketAddress(u.host, if (u.port > 0) u.port else 443), timeoutMs)
             sock.startHandshake()
+        } catch (e: javax.net.ssl.SSLException) {
+            if (leaf == null) throw e
         } finally {
             sock.close()
         }
