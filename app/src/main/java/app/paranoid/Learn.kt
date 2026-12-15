@@ -60,6 +60,7 @@ private class Topic(
     val simple: String,
     val tech: String? = null,
     val diagram: (@Composable () -> Unit)? = null,
+    val extra: (@Composable () -> Unit)? = null,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -123,6 +124,7 @@ private fun TopicPage(t: Topic) {
     var more by rememberSaveable(t.title) { mutableStateOf(false) }
     t.diagram?.let { Diagram(it) }
     Text(t.simple, style = MaterialTheme.typography.bodyLarge)
+    t.extra?.invoke()
     val tech = t.tech ?: return
     OutlinedButton(onClick = { more = !more }, modifier = Modifier.fillMaxWidth()) {
         Text(if (more) tr("Masquer le détail technique", "Hide the technical details") else tr("En savoir plus (technique)", "Learn more (technical)"))
@@ -130,6 +132,23 @@ private fun TopicPage(t: Topic) {
     if (more) {
         Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp)) {
             Text(tech, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun LicenseTexts() {
+    val ctx = LocalContext.current
+    val texts by produceState(emptyList<String>()) {
+        value = withContext(Dispatchers.IO) {
+            listOf(R.raw.license_agpl, R.raw.license_apache, R.raw.license_bouncycastle).map { id ->
+                ctx.resources.openRawResource(id).bufferedReader().use { it.readText() }
+            }
+        }
+    }
+    texts.forEach { text ->
+        Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+            Text(text, Modifier.padding(12.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -737,5 +756,15 @@ private val TOPICS: List<Topic> get() = listOf(
                 "6. The relay itself: relaycli, the command-line client, speaks the same protocol as the app. Its debug command " +
                 "shows the state of a session, without anything secret.",
         ),
+    ),
+    Topic(
+        title = tr("Licences", "Licenses"),
+        simple = tr(
+            "Paranoid est un logiciel libre sous licence AGPL-3.0. Code source : github.com/paranoid-chat/paranoid. " +
+                "Bibliothèques utilisées : AndroidX, Jetpack Compose, Kotlin, kotlinx.coroutines, ZXing et ZXing Android Embedded (Apache 2.0) ; Bouncy Castle (MIT).",
+            "Paranoid is free software under the AGPL-3.0 license. Source code: github.com/paranoid-chat/paranoid. " +
+                "Libraries used: AndroidX, Jetpack Compose, Kotlin, kotlinx.coroutines, ZXing and ZXing Android Embedded (Apache 2.0); Bouncy Castle (MIT).",
+        ),
+        extra = { LicenseTexts() },
     ),
 )

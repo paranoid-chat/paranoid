@@ -52,6 +52,10 @@ paranoid-relay config
 
 Spécifications : [`PROTOCOL.md`](PROTOCOL.md) (client ↔ relais, QR) et [`MESSAGES.md`](MESSAGES.md) (appairage, Double Ratchet).
 
+## Licence
+
+Logiciel libre sous licence [AGPL-3.0](LICENSE).
+
 ---
 
 # Paranoid (English)
@@ -107,3 +111,7 @@ paranoid-relay config
 | `site/` | Public relay directory (PHP) |
 
 Specifications (in French): [`PROTOCOL.md`](PROTOCOL.md) (client ↔ relay, QR) and [`MESSAGES.md`](MESSAGES.md) (pairing, Double Ratchet).
+
+## License
+
+Free software under the [AGPL-3.0](LICENSE) license.
