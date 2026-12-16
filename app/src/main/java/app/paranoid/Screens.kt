@@ -524,7 +524,7 @@ fun SetCodesScreen(migrating: Boolean, ui: Ui, vm: MainViewModel) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Spacer(Modifier.height(32.dp))
-            Text(tr("Les deux codes", "The two codes"), style = MaterialTheme.typography.headlineSmall)
+            Text(if (step == 1) tr("Code de déverrouillage", "Unlock code") else tr("Code de destruction", "Destruction code"), style = MaterialTheme.typography.headlineSmall)
             if (step == 1) {
                 if (migrating) Text(tr("Nouvelle version : Paranoid est désormais protégé par un code.", "New version: Paranoid is now protected by a code."))
                 Text(tr("Code de déverrouillage : ouvre l'appli. Au moins ${vm.minCode} caractères.", "Unlock code: opens the app. At least ${vm.minCode} characters."))
