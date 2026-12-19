@@ -22,7 +22,16 @@ class PinningException(msg: String) : CertificateException(msg)
 
 class Record(val seq: Long, val ts: Long, val blob: ByteArray)
 
-class RelayClient(private val ref: RelayRef, private val timeoutMs: Int = 20_000) {
+interface Relay {
+    fun check()
+    fun createBox(readPub: ByteArray): Pair<ByteArray, ByteArray>
+    fun deposit(writeId: ByteArray, blob: ByteArray): Long
+    fun fetch(boxId: ByteArray, readSeed: ByteArray, after: Long, limit: Int = 50): Pair<List<Record>, Boolean>
+    fun ack(boxId: ByteArray, readSeed: ByteArray, upto: Long)
+    fun deleteBox(boxId: ByteArray, readSeed: ByteArray)
+}
+
+class RelayClient(private val ref: RelayRef, private val timeoutMs: Int = 20_000) : Relay {
 
     private class Response(val code: Int, val body: ByteArray, val more: Boolean, val retryAfter: String?, val full: Boolean)
 
@@ -96,18 +105,18 @@ class RelayClient(private val ref: RelayRef, private val timeoutMs: Int = 20_000
         throw RelayException(tr("relais : ${r.code} (${r.body.toString(Charsets.UTF_8).trim()})", "relay: ${r.code} (${r.body.toString(Charsets.UTF_8).trim()})"), r.code)
     }
 
-    fun check() {
+    override fun check() {
         val r = request("GET", "/v1/box/${b64(ByteArray(16))}/msgs", null, null)
         if (r.code != 404) fail(r)
     }
 
-    fun createBox(readPub: ByteArray): Pair<ByteArray, ByteArray> {
+    override fun createBox(readPub: ByteArray): Pair<ByteArray, ByteArray> {
         val r = request("POST", "/v1/box", readPub, null)
         if (r.code != 201 || r.body.size != 32) fail(r)
         return r.body.copyOfRange(0, 16) to r.body.copyOfRange(16, 32)
     }
 
-    fun deposit(writeId: ByteArray, blob: ByteArray): Long {
+    override fun deposit(writeId: ByteArray, blob: ByteArray): Long {
         val r = request("PUT", "/v1/box/${b64(writeId)}/msg", blob, null)
         if (r.code == 507 && !r.full) throw QuotaFullException()
         if (r.code != 201 || r.body.size != 8) fail(r)
@@ -116,7 +125,7 @@ class RelayClient(private val ref: RelayRef, private val timeoutMs: Int = 20_000
         return seq
     }
 
-    fun fetch(boxId: ByteArray, readSeed: ByteArray, after: Long, limit: Int = 50): Pair<List<Record>, Boolean> {
+    override fun fetch(boxId: ByteArray, readSeed: ByteArray, after: Long, limit: Int): Pair<List<Record>, Boolean> {
         val r = request("GET", "/v1/box/${b64(boxId)}/msgs?after=$after&limit=$limit", null, readSeed)
         val size = 16 + BLOB_SIZE
         if (r.code != 200 || r.body.size % size != 0) fail(r)
@@ -133,12 +142,12 @@ class RelayClient(private val ref: RelayRef, private val timeoutMs: Int = 20_000
         return out to r.more
     }
 
-    fun ack(boxId: ByteArray, readSeed: ByteArray, upto: Long) {
+    override fun ack(boxId: ByteArray, readSeed: ByteArray, upto: Long) {
         val r = request("DELETE", "/v1/box/${b64(boxId)}/msgs?upto=$upto", null, readSeed)
         if (r.code != 204) fail(r)
     }
 
-    fun deleteBox(boxId: ByteArray, readSeed: ByteArray) {
+    override fun deleteBox(boxId: ByteArray, readSeed: ByteArray) {
         val r = request("DELETE", "/v1/box/${b64(boxId)}", null, readSeed)
         if (r.code != 204 && r.code != 404) fail(r)
     }

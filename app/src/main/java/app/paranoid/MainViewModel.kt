@@ -5,6 +5,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.paranoid.core.AppState
 import app.paranoid.core.Contact
+import app.paranoid.core.GROUP_MAX
+import app.paranoid.core.Gone
+import app.paranoid.core.Group
+import app.paranoid.core.GroupEvent
+import app.paranoid.core.GroupMessage
+import app.paranoid.core.MAX_GROUP_TEXT
 import app.paranoid.core.LockBox
 import app.paranoid.core.MAX_TEXT
 import app.paranoid.core.MessageStatus
@@ -38,7 +44,10 @@ sealed interface Screen {
     data object Learn : Screen
     data object Settings : Screen
     data object MyInfo : Screen
-    data object Donation : Screen
+    data object NewGroup : Screen
+    data class GroupChat(val key: String) : Screen
+    data class GroupMembers(val key: String) : Screen
+    data class AddGroupMembers(val key: String) : Screen
     data object Locked : Screen
     data object Contacts : Screen
     data object AddContact : Screen
@@ -55,7 +64,47 @@ data class ContactRow(
     val burned: Boolean,
 )
 
-data class MessageRow(val key: String, val outgoing: Boolean, val text: String, val ts: Long, val status: MessageStatus)
+data class MessageRow(
+    val key: String,
+    val outgoing: Boolean,
+    val text: String,
+    val ts: Long,
+    val status: MessageStatus,
+    val id: String = "",
+    val canResend: Boolean = false,
+)
+
+data class GroupRow(val key: String, val name: String, val subtitle: String, val lastTs: Long)
+
+data class GroupMessageRow(
+    val key: String,
+    val id: String,
+    val outgoing: Boolean,
+    val author: String?,
+    val text: String,
+    val ts: Long,
+    val status: MessageStatus,
+    val sent: Int,
+    val total: Int,
+    val canResend: Boolean,
+    val event: Boolean,
+)
+
+enum class MemberState { ME, OK, NO_ACK, NOT_CONTACT, ALERT, RELAY_CHANGE, LEFT }
+
+data class MemberRow(val ik: String, val label: String, val creator: Boolean, val state: MemberState, val fpStart: String)
+
+data class GroupUi(
+    val key: String,
+    val name: String,
+    val memberCount: Int,
+    val iAmCreator: Boolean,
+    val removed: Boolean,
+    val frozen: Boolean,
+    val messages: List<GroupMessageRow>,
+    val warnings: List<String>,
+    val members: List<MemberRow>,
+)
 
 const val NO_RELAY_URL = "https://relay.invalid"
 
@@ -70,6 +119,8 @@ data class Ui(
     val relayFp: String = "",
     val historySeconds: Long = 0,
     val contacts: List<ContactRow> = emptyList(),
+    val groups: List<GroupRow> = emptyList(),
+    val group: GroupUi? = null,
     val chat: List<MessageRow> = emptyList(),
     val add: AddFlow = AddFlow(),
     val busy: Boolean = false,
@@ -94,6 +145,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val ui: StateFlow<Ui> = _ui
 
     val maxText = MAX_TEXT
+    val maxGroupText = MAX_GROUP_TEXT
+    val groupMax = GROUP_MAX
     val minCode = LockBox.MIN_CODE_LENGTH
 
     private fun persist(s: AppState) {
@@ -127,16 +180,109 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         burned = c.burned,
     )
 
+    private fun label(m: Messenger, ik: ByteArray): String = when {
+        ik.contentEquals(m.state.ik) -> tr("Vous", "You")
+        else -> m.contactNameOf(ik) ?: safetyNumber(ik).take(9).let { tr("Membre non appairé ($it)", "Unpaired member ($it)") }
+    }
+
+    private fun eventText(m: Messenger, g: Group, e: GroupMessage): String {
+        val x = e.author?.let { label(m, it) } ?: ""
+        val list = e.subjects.joinToString(", ") { label(m, it) }
+        val s0 = e.subjects.firstOrNull()?.let { label(m, it) } ?: x
+        return when (e.event!!) {
+            GroupEvent.CREATED -> tr("Groupe créé", "Group created")
+            GroupEvent.ADDED_ME -> tr("$x vous a ajouté au groupe", "$x added you to the group")
+            GroupEvent.MEMBERS_ADDED -> tr("Membres ajoutés : $list", "Members added: $list")
+            GroupEvent.MEMBERS_REMOVED -> tr("Membres retirés : $list", "Members removed: $list")
+            GroupEvent.LEFT -> tr("$s0 a quitté le groupe", "$s0 left the group")
+            GroupEvent.RENAMED -> tr("Groupe renommé : ${e.text}", "Group renamed: ${e.text}")
+            GroupEvent.REMOVED_ME -> tr("Vous avez été retiré du groupe", "You were removed from the group")
+            GroupEvent.ALERT -> tr("$s0 a utilisé son code de destruction", "$s0 used their destruction code")
+            GroupEvent.RELAY_CHANGE -> tr("$s0 a changé de relais", "$s0 changed relay")
+            GroupEvent.FROZEN -> tr("La liste des membres ne peut plus changer.", "The member list can no longer change.")
+        }
+    }
+
+    private fun groupRow(m: Messenger, g: Group): GroupRow {
+        val me = m.state.ik
+        val last = g.messages.lastOrNull { it.event == null }
+        val sub = when {
+            g.removed -> tr("Vous avez été retiré du groupe", "You were removed from the group")
+            last != null && last.outgoing -> tr("Vous : ${last.text}", "You: ${last.text}")
+            last != null -> label(m, last.author!!).let { tr("$it : ${last.text}", "$it: ${last.text}") }
+            g.frozen -> tr("Liste des membres figée", "Member list frozen")
+            g.creator.contentEquals(me) -> tr("Groupe créé", "Group created")
+            else -> label(m, g.creator).let { tr("$it vous a ajouté", "$it added you") }
+        }
+        return GroupRow(g.key, g.name, sub, g.messages.lastOrNull()?.ts ?: 0)
+    }
+
+    private fun groupUi(m: Messenger, g: Group): GroupUi {
+        val me = m.state.ik
+        val messages = g.messages.map {
+            GroupMessageRow(
+                key = b64(it.id) + it.outgoing + (it.event?.ordinal ?: -1),
+                id = b64(it.id),
+                outgoing = it.outgoing,
+                author = if (it.event == null && !it.outgoing) it.author?.let { a -> label(m, a) } else null,
+                text = if (it.event != null) eventText(m, g, it) else it.text,
+                ts = it.ts,
+                status = it.status,
+                sent = it.sent,
+                total = it.total,
+                canResend = it.outgoing && it.retries.isNotEmpty() && it.status != MessageStatus.SENDING,
+                event = it.event != null,
+            )
+        }
+        val warnings = runCatching { m.missingPairs(g.key) }.getOrDefault(emptyList()).map { (a, b) ->
+            if (b == null) {
+                label(m, a).let { tr("$it et vous n'êtes pas contacts : vous ne recevrez pas les messages l'un de l'autre.", "$it and you are not contacts: you will not receive each other's messages.") }
+            } else {
+                val x = label(m, a)
+                val y = label(m, b)
+                tr("$x et $y ne sont pas contacts : ils ne recevront pas les messages l'un de l'autre.", "$x and $y are not contacts: they will not receive each other's messages.")
+            }
+        }
+        val members = g.members.map { ik ->
+            val k = b64(ik)
+            val state = when {
+                ik.contentEquals(me) -> MemberState.ME
+                g.gone[k] == Gone.ALERT -> MemberState.ALERT
+                g.gone[k] == Gone.RELAY_CHANGE -> MemberState.RELAY_CHANGE
+                g.gone[k] == Gone.LEFT -> MemberState.LEFT
+                !m.isReachable(ik) -> MemberState.NOT_CONTACT
+                g.acks.containsKey(k) || ik.contentEquals(g.creator) -> MemberState.OK
+                else -> MemberState.NO_ACK
+            }
+            MemberRow(k, label(m, ik), ik.contentEquals(g.creator), state, safetyNumber(ik).take(9))
+        }
+        return GroupUi(g.key, g.name, g.members.size, g.creator.contentEquals(me), g.removed, g.frozen, messages, warnings, members)
+    }
+
+    private fun groupKey(s: Screen): String? = when (s) {
+        is Screen.GroupChat -> s.key
+        is Screen.GroupMembers -> s.key
+        is Screen.AddGroupMembers -> s.key
+        else -> null
+    }
+
     private fun refresh(screen: Screen? = null) {
         val m = messenger ?: return
         synchronized(m) {
             if (messenger !== m) return
             val contacts = m.state.contacts.values.map(::rows).sortedByDescending { it.lastTs }
+            val groups = m.state.groups.values.map { groupRow(m, it) }.sortedByDescending { it.lastTs }
             _ui.update { cur ->
-                val target = screen ?: cur.screen
+                var target = screen ?: cur.screen
+                val gk = groupKey(target)
+                val g = gk?.let { m.state.groups[it] }
+                if (gk != null && g == null) target = Screen.Contacts
                 val chat = (target as? Screen.Chat)?.let { s ->
                     m.state.contacts[s.name]?.messages?.map {
-                        MessageRow(b64(it.id) + it.outgoing, it.outgoing, it.text, it.ts, it.status)
+                        MessageRow(
+                            b64(it.id) + it.outgoing, it.outgoing, it.text, it.ts, it.status, b64(it.id),
+                            it.outgoing && it.status == MessageStatus.FAILED && it.retries.isNotEmpty(),
+                        )
                     }
                 } ?: emptyList()
                 cur.copy(
@@ -144,7 +290,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     relayUrl = if (m.state.relay.url == NO_RELAY_URL) "" else m.state.relay.url,
                     relayFp = if (m.state.relay.url == NO_RELAY_URL) "" else formatFingerprint(m.state.relay.fp),
                     noRelay = m.state.relay.url == NO_RELAY_URL, historySeconds = m.state.historySeconds,
-                    contacts = contacts, chat = chat,
+                    contacts = contacts, chat = chat, groups = groups, group = g?.let { groupUi(m, it) },
                 )
             }
         }
@@ -301,7 +447,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun goChangeRelay() = _ui.update { it.copy(screen = Screen.ChangeRelay, error = null, info = null, directory = null, probedUrl = null, probedFp = null) }
 
-    fun goDonation() = _ui.update { it.copy(screen = Screen.Donation, error = null, info = null) }
 
     fun loadDirectory() = action {
         val list = RelayDirectory.fetch().map {
@@ -331,7 +476,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             is StateStore.UnlockResult.Throttled -> error(tr("Trop d'essais. Nouvel essai possible dans ${r.waitSeconds} s.", "Too many attempts. Try again in ${r.waitSeconds} s."))
         }
         val fresh = Messenger.createIdentity(relay)
-        val m = messenger ?: error(tr("appli verrouillée", "app locked"))
+        val m = messenger ?: error(tr("application verrouillée", "app locked"))
         synchronized(m) {
             runCatching { m.sendAlerts(5_000, TYPE_RELAY_CHANGE) }
             messenger = null
@@ -401,6 +546,91 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun resend(name: String, id: String) {
+        val m = messenger ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { m.resend(name, unb64(id)) }
+            refresh()
+        }
+    }
+
+    private fun unb64(s: String): ByteArray = java.util.Base64.getUrlDecoder().decode(s)
+
+    private fun flush() {
+        val m = messenger ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { m.flushOutbox() }
+            refresh()
+        }
+    }
+
+    fun goNewGroup() = _ui.update { it.copy(screen = Screen.NewGroup, error = null, info = null) }
+
+    fun createGroup(name: String, picks: List<String>) = action {
+        val m = messenger ?: return@action
+        val key = m.createGroup(name, picks)
+        refresh(Screen.GroupChat(key))
+        flush()
+    }
+
+    fun openGroup(key: String) = viewModelScope.launch(Dispatchers.IO) {
+        _ui.update { it.copy(error = null, info = null) }
+        refresh(Screen.GroupChat(key))
+    }
+
+    fun goGroupMembers(key: String) = viewModelScope.launch(Dispatchers.IO) { refresh(Screen.GroupMembers(key)) }
+
+    fun goAddGroupMembers(key: String) = viewModelScope.launch(Dispatchers.IO) { refresh(Screen.AddGroupMembers(key)) }
+
+    fun addGroupMembers(key: String, picks: List<String>) = action {
+        messenger?.addMembers(key, picks)
+        refresh(Screen.GroupChat(key))
+        flush()
+    }
+
+    fun removeGroupMember(key: String, ik: String) = action {
+        messenger?.removeMember(key, unb64(ik))
+        refresh()
+        flush()
+    }
+
+    fun renameGroup(key: String, name: String) = action {
+        messenger?.renameGroup(key, name)
+        refresh()
+        flush()
+    }
+
+    fun leaveGroup(key: String) = action {
+        messenger?.leaveGroup(key)
+        refresh(Screen.Contacts)
+        flush()
+    }
+
+    fun deleteGroup(key: String) = action {
+        messenger?.deleteGroup(key)
+        refresh(Screen.Contacts)
+    }
+
+    fun sendGroup(key: String, text: String) {
+        if (text.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                messenger?.sendGroup(key, text)
+            } catch (e: Exception) {
+                _ui.update { it.copy(error = tr("Échec de l'envoi : ${e.message}", "Sending failed: ${e.message}")) }
+            }
+            refresh()
+        }
+    }
+
+    fun resendGroup(key: String, id: String) {
+        val m = messenger ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { m.resendGroup(key, unb64(id)) }
+            refresh()
+        }
+    }
+
     fun resetSession(name: String) = action {
         messenger?.resetSession(name)
         _ui.update { it.copy(info = tr("Session réinitialisée. $name doit faire de même de son côté.", "Session reset. $name must do the same on their side.")) }
@@ -435,7 +665,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return try {
             val r = m.poll()
             _ui.update { it.copy(connectionError = r.errors.firstOrNull()) }
-            if (r.received.isNotEmpty() || r.errors.isNotEmpty() || r.rejected > 0) refresh()
+            if (r.received.isNotEmpty() || r.errors.isNotEmpty() || r.rejected > 0 || r.groupChanges > 0) refresh()
+            if (m.hasOutbox()) flush()
             r.errors.isEmpty()
         } catch (e: Exception) {
             _ui.update { it.copy(connectionError = e.message) }

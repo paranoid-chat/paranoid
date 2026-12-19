@@ -11,7 +11,51 @@ class TheirBox(val relay: RelayRef, val writeId: ByteArray)
 
 enum class MessageStatus { SENDING, SENT, FAILED, RECEIVED, ALERT, RELAY_CHANGE }
 
-class ChatMessage(val id: ByteArray, val outgoing: Boolean, val ts: Long, val text: String, var status: MessageStatus)
+class Retry(val ik: ByteArray, val blob: ByteArray)
+
+class ChatMessage(val id: ByteArray, val outgoing: Boolean, val ts: Long, val text: String, var status: MessageStatus) {
+    val retries: MutableList<Retry> = mutableListOf()
+}
+
+enum class GroupEvent { CREATED, ADDED_ME, MEMBERS_ADDED, MEMBERS_REMOVED, LEFT, RENAMED, REMOVED_ME, ALERT, RELAY_CHANGE, FROZEN }
+
+enum class Gone { LEFT, ALERT, RELAY_CHANGE }
+
+class GroupMessage(
+    val id: ByteArray,
+    val outgoing: Boolean,
+    val ts: Long,
+    val author: ByteArray?,
+    val text: String,
+    var status: MessageStatus,
+    val event: GroupEvent? = null,
+    val subjects: List<ByteArray> = emptyList(),
+) {
+    var sent: Int = 0
+    var total: Int = 0
+    val retries: MutableList<Retry> = mutableListOf()
+}
+
+class GroupAck(val version: Int, val missing: List<ByteArray>)
+
+class Group(val id: ByteArray, var name: String, val creator: ByteArray) {
+    var version: Int = 0
+    var members: List<ByteArray> = emptyList()
+    val gone: MutableMap<String, Gone> = LinkedHashMap()
+    val acks: MutableMap<String, GroupAck> = LinkedHashMap()
+    var removed: Boolean = false
+    var frozen: Boolean = false
+    val messages: MutableList<GroupMessage> = mutableListOf()
+    val seen: ArrayDeque<String> = ArrayDeque()
+
+    val key: String get() = b64(id)
+
+    fun isMember(ik: ByteArray) = members.any { it.contentEquals(ik) }
+}
+
+class PendingGroup(val from: ByteArray, val type: Byte, val id: ByteArray, val ts: Long, val body: ByteArray, val received: Long)
+
+class OutItem(val ik: ByteArray, val blob: ByteArray, val created: Long)
 
 class Contact(val name: String) {
     var ik: ByteArray? = null
@@ -36,6 +80,9 @@ class AppState(
     val contacts: MutableMap<String, Contact> = LinkedHashMap(),
 ) {
     var historySeconds: Long = 0
+    val groups: MutableMap<String, Group> = LinkedHashMap()
+    val pendingGroup: MutableList<PendingGroup> = mutableListOf()
+    val outbox: MutableList<OutItem> = mutableListOf()
 
     val ik: ByteArray get() = Ed25519.publicOf(identitySeed)
     val xk: ByteArray get() = X25519.publicOf(x25519Priv)
@@ -50,7 +97,7 @@ class AppState(
 
 internal object StateCodec {
     private const val MAGIC = 0x50524E44
-    private const val VERSION = 6
+    private const val VERSION = 7
 
     fun encode(s: AppState): ByteArray {
         val bos = ByteArrayOutputStream()
@@ -60,6 +107,12 @@ internal object StateCodec {
             o.writeInt(s.contacts.size)
             for (c in s.contacts.values) o.contact(c)
             o.writeLong(s.historySeconds)
+            o.writeInt(s.groups.size)
+            for (g in s.groups.values) o.group(g)
+            o.writeInt(s.pendingGroup.size)
+            for (p in s.pendingGroup) { o.bytes(p.from); o.writeByte(p.type.toInt()); o.bytes(p.id); o.writeLong(p.ts); o.bytes(p.body); o.writeLong(p.received) }
+            o.writeInt(s.outbox.size)
+            for (x in s.outbox) { o.bytes(x.ik); o.bytes(x.blob); o.writeLong(x.created) }
         }
         return bos.toByteArray()
     }
@@ -72,6 +125,11 @@ internal object StateCodec {
             val s = AppState(i.bytes(), i.bytes(), i.relay())
             repeat(i.readInt()) { val c = i.contact(version); s.contacts[c.name] = c }
             if (version >= 6) s.historySeconds = i.readLong().coerceAtLeast(0)
+            if (version >= 7) {
+                repeat(i.readInt()) { val g = i.group(); s.groups[g.key] = g }
+                repeat(i.readInt()) { s.pendingGroup.add(PendingGroup(i.bytes(), i.readByte(), i.bytes(), i.readLong(), i.bytes(), i.readLong())) }
+                repeat(i.readInt()) { s.outbox.add(OutItem(i.bytes(), i.bytes(), i.readLong())) }
+            }
             return s
         }
     }
@@ -109,6 +167,53 @@ internal object StateCodec {
         return s
     }
 
+    private fun DataOutputStream.retries(r: List<Retry>) {
+        writeInt(r.size); for (x in r) { bytes(x.ik); bytes(x.blob) }
+    }
+
+    private fun DataInputStream.retries(into: MutableList<Retry>) {
+        repeat(readInt()) { into.add(Retry(bytes(), bytes())) }
+    }
+
+    private fun DataOutputStream.group(g: Group) {
+        bytes(g.id); writeUTF(g.name); bytes(g.creator); writeInt(g.version)
+        writeInt(g.members.size); for (m in g.members) bytes(m)
+        writeInt(g.gone.size); for ((k, v) in g.gone) { writeUTF(k); writeInt(v.ordinal) }
+        writeInt(g.acks.size)
+        for ((k, a) in g.acks) { writeUTF(k); writeInt(a.version); writeInt(a.missing.size); for (m in a.missing) bytes(m) }
+        writeBoolean(g.removed); writeBoolean(g.frozen)
+        writeInt(g.seen.size); for (id in g.seen) writeUTF(id)
+        writeInt(g.messages.size)
+        for (m in g.messages) {
+            bytes(m.id); writeBoolean(m.outgoing); writeLong(m.ts); opt(m.author); bytes(m.text.toByteArray())
+            writeInt(m.status.ordinal); writeInt(m.event?.ordinal ?: -1)
+            writeInt(m.subjects.size); for (x in m.subjects) bytes(x)
+            writeInt(m.sent); writeInt(m.total)
+            retries(m.retries)
+        }
+    }
+
+    private fun DataInputStream.group(): Group {
+        val g = Group(bytes(), readUTF(), bytes())
+        g.version = readInt()
+        g.members = List(readInt()) { bytes() }
+        repeat(readInt()) { g.gone[readUTF()] = Gone.entries[readInt()] }
+        repeat(readInt()) { val k = readUTF(); val v = readInt(); g.acks[k] = GroupAck(v, List(readInt()) { bytes() }) }
+        g.removed = readBoolean(); g.frozen = readBoolean()
+        repeat(readInt()) { g.seen.addLast(readUTF()) }
+        repeat(readInt()) {
+            val id = bytes(); val out = readBoolean(); val ts = readLong(); val author = opt(); val text = bytes().toString(Charsets.UTF_8)
+            val status = MessageStatus.entries[readInt()]
+            val ev = readInt().let { if (it < 0) null else GroupEvent.entries[it] }
+            val subjects = List(readInt()) { bytes() }
+            val m = GroupMessage(id, out, ts, author, text, status, ev, subjects)
+            m.sent = readInt(); m.total = readInt()
+            retries(m.retries)
+            g.messages.add(m)
+        }
+        return g
+    }
+
     private fun DataOutputStream.contact(c: Contact) {
         writeUTF(c.name); opt(c.ik); opt(c.xk)
         val b = c.myBox
@@ -122,6 +227,7 @@ internal object StateCodec {
         writeInt(c.messages.size)
         for (m in c.messages) {
             bytes(m.id); writeBoolean(m.outgoing); writeLong(m.ts); bytes(m.text.toByteArray()); writeInt(m.status.ordinal)
+            retries(m.retries)
         }
         writeBoolean(c.burned)
         opt(c.pairSecret)
@@ -135,9 +241,9 @@ internal object StateCodec {
         c.session = session()
         repeat(readInt()) { c.seen.addLast(readUTF()) }
         repeat(readInt()) {
-            c.messages.add(
-                ChatMessage(bytes(), readBoolean(), readLong(), bytes().toString(Charsets.UTF_8), MessageStatus.entries[readInt()]),
-            )
+            val m = ChatMessage(bytes(), readBoolean(), readLong(), bytes().toString(Charsets.UTF_8), MessageStatus.entries[readInt()])
+            if (version >= 7) retries(m.retries)
+            c.messages.add(m)
         }
         if (version < 5) readInt()
         if (version >= 2) c.burned = readBoolean()

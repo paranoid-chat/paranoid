@@ -24,7 +24,7 @@ class Invite(val ik: ByteArray, val xk: ByteArray, val relays: List<InviteRelay>
                 null
             } ?: throw InviteException(tr("invitation illisible (JSON)", "unreadable invitation (JSON)"))
             val v = (obj["v"] as? Number)?.toInt()
-            if (v != 2) throw InviteException(tr("version d'invitation $v non prise en charge : mettre l'appli à jour des deux côtés", "unsupported invitation version $v: update the app on both sides"))
+            if (v != 2) throw InviteException(tr("version d'invitation $v non prise en charge : mettre l'application à jour des deux côtés", "unsupported invitation version $v: update the app on both sides"))
             val ik = obj.bytes("ik")
             val xk = obj.bytes("xk")
             val secret = obj.bytes("s")

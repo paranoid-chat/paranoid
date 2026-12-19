@@ -111,7 +111,7 @@ internal fun Messages(ui: Ui, vm: MainViewModel) {
 }
 
 @Composable
-private fun ConnectionBanner(ui: Ui) {
+internal fun ConnectionBanner(ui: Ui) {
     val err = ui.connectionError ?: return
     Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -139,7 +139,7 @@ private fun shareInvite(ctx: Context, invite: String) {
 }
 
 private val timeFmt = SimpleDateFormat("dd/MM HH:mm", Locale.FRANCE)
-private fun fmt(ts: Long) = if (ts == 0L) "" else timeFmt.format(Date(ts * 1000))
+internal fun fmt(ts: Long) = if (ts == 0L) "" else timeFmt.format(Date(ts * 1000))
 
 @Composable
 fun LoadingScreen() {
@@ -221,14 +221,20 @@ fun ContactsScreen(ui: Ui, vm: MainViewModel) {
                         DropdownMenuItem(text = { Text(tr("Paramètres", "Settings")) }, onClick = { menu = false; vm.goSettings() })
                         DropdownMenuItem(text = { Text(tr("Comprendre Paranoid", "Understanding Paranoid")) }, onClick = { menu = false; vm.goLearn() })
                         DropdownMenuItem(text = { Text(tr("Mes infos en direct", "My live info")) }, onClick = { menu = false; vm.goMyInfo() })
-                        if (BuildConfig.DONATION) DropdownMenuItem(text = { Text("Donation") }, onClick = { menu = false; vm.goDonation() })
                     }
                 },
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = vm::goAdd, modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)) {
-                Icon(Icons.Default.Add, tr("Ajouter un contact", "Add a contact"))
+            var addMenu by remember { mutableStateOf(false) }
+            Box(Modifier.windowInsetsPadding(WindowInsets.navigationBars)) {
+                FloatingActionButton(onClick = { addMenu = true }) {
+                    Icon(Icons.Default.Add, tr("Ajouter", "Add"))
+                }
+                DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
+                    DropdownMenuItem(text = { Text(tr("Ajouter un contact", "Add a contact")) }, onClick = { addMenu = false; vm.goAdd() })
+                    DropdownMenuItem(text = { Text(tr("Nouveau groupe", "New group")) }, onClick = { addMenu = false; vm.goNewGroup() })
+                }
             }
         },
     ) { pad ->
@@ -238,12 +244,25 @@ fun ContactsScreen(ui: Ui, vm: MainViewModel) {
                 fontFamily = FontFamily.Monospace, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp))
             Spacer(Modifier.height(8.dp))
             HorizontalDivider()
-            if (ui.contacts.isEmpty()) {
+            if (ui.contacts.isEmpty() && ui.groups.isEmpty()) {
                 Text(tr("Aucun contact. Appuyer sur + pour en ajouter.", "No contacts. Tap + to add one."),
                     modifier = Modifier.padding(24.dp), style = MaterialTheme.typography.bodyMedium)
             }
+            val entries: List<Any> = (ui.contacts + ui.groups).sortedByDescending { if (it is GroupRow) it.lastTs else (it as ContactRow).lastTs }
             LazyColumn(Modifier.fillMaxSize()) {
-                items(ui.contacts, key = { it.name }) { c ->
+                items(entries, key = { if (it is GroupRow) "g" + it.key else "c" + (it as ContactRow).name }) { e ->
+                    if (e is GroupRow) {
+                        ListItem(
+                            leadingContent = { Icon(GroupIcon, null) },
+                            headlineContent = { Text(e.name) },
+                            supportingContent = { Text(e.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            trailingContent = { Text(fmt(e.lastTs), style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.clickable { vm.openGroup(e.key) },
+                        )
+                        HorizontalDivider()
+                        return@items
+                    }
+                    val c = e as ContactRow
                     val sub = when {
                         c.burned -> tr("Conversation fermée", "Conversation closed")
                         !c.ready -> tr("En attente de son scan", "Waiting for their scan")
@@ -433,7 +452,7 @@ fun ChatScreen(name: String, ui: Ui, vm: MainViewModel) {
         Column(Modifier.padding(pad).fillMaxSize()) {
             ConnectionBanner(ui)
             LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp), state = list) {
-                items(ui.chat, key = { it.key }) { m -> Bubble(m, name) }
+                items(ui.chat, key = { it.key }) { m -> Bubble(m, name) { vm.resend(name, m.id) } }
             }
         }
     }
@@ -456,7 +475,7 @@ fun ChatScreen(name: String, ui: Ui, vm: MainViewModel) {
 }
 
 @Composable
-private fun Bubble(m: MessageRow, name: String) {
+private fun Bubble(m: MessageRow, name: String, onResend: () -> Unit) {
     if (m.status == MessageStatus.ALERT || m.status == MessageStatus.RELAY_CHANGE) {
         val (title, body) = if (m.status == MessageStatus.ALERT) {
             tr("$name a utilisé son code de destruction", "$name used their destruction code") to
@@ -479,11 +498,15 @@ private fun Bubble(m: MessageRow, name: String) {
         return
     }
     val mine = m.outgoing
+    var resendMenu by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth().padding(vertical = 3.dp), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
+        DropdownMenu(expanded = resendMenu, onDismissRequest = { resendMenu = false }) {
+            DropdownMenuItem(text = { Text(tr("Renvoyer", "Resend")) }, onClick = { resendMenu = false; onResend() })
+        }
         Surface(
             color = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
             shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.widthIn(max = 300.dp),
+            modifier = Modifier.widthIn(max = 300.dp).then(if (m.canResend) Modifier.clickable { resendMenu = true } else Modifier),
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Text(m.text)
@@ -527,7 +550,7 @@ fun SetCodesScreen(migrating: Boolean, ui: Ui, vm: MainViewModel) {
             Text(if (step == 1) tr("Code de déverrouillage", "Unlock code") else tr("Code de destruction", "Destruction code"), style = MaterialTheme.typography.headlineSmall)
             if (step == 1) {
                 if (migrating) Text(tr("Nouvelle version : Paranoid est désormais protégé par un code.", "New version: Paranoid is now protected by a code."))
-                Text(tr("Code de déverrouillage : ouvre l'appli. Au moins ${vm.minCode} caractères.", "Unlock code: opens the app. At least ${vm.minCode} characters."))
+                Text(tr("Code de déverrouillage : ouvre l'application. Au moins ${vm.minCode} caractères.", "Unlock code: opens the app. At least ${vm.minCode} characters."))
                 CodeField(u1, { u1 = it }, tr("Code de déverrouillage", "Unlock code"))
                 CodeField(u2, { u2 = it }, tr("Confirmer le code de déverrouillage", "Confirm the unlock code"))
                 Button(onClick = { if (vm.checkUnlockCode(u1, u2, new = false)) step = 2 }, enabled = !ui.busy, modifier = Modifier.fillMaxWidth()) {

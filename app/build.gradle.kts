@@ -6,6 +6,7 @@ plugins {
 
 val releaseKeystore: String? = System.getenv("PARANOID_KEYSTORE")
 val uploadKeystore: String? = System.getenv("PARANOID_UPLOAD_KEYSTORE")
+val playBundle = project.hasProperty("play")
 
 android {
     namespace = "app.paranoid"
@@ -15,8 +16,8 @@ android {
         applicationId = "app.paranoid"
         minSdk = 29
         targetSdk = 36
-        versionCode = 27
-        versionName = "2.0.4"
+        versionCode = 28
+        versionName = "3.0.0"
     }
 
     signingConfigs {
@@ -38,22 +39,13 @@ android {
         }
     }
 
-    flavorDimensions += "store"
-    productFlavors {
-        create("full") {
-            dimension = "store"
-            buildConfigField("boolean", "DONATION", "true")
-            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
-        }
-        create("play") {
-            dimension = "store"
-            buildConfigField("boolean", "DONATION", "false")
-            if (uploadKeystore != null) signingConfig = signingConfigs.getByName("upload")
-        }
-    }
-
     buildTypes {
         release {
+            signingConfig = when {
+                playBundle -> if (uploadKeystore != null) signingConfigs.getByName("upload") else null
+                releaseKeystore != null -> signingConfigs.getByName("release")
+                else -> signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

@@ -49,8 +49,16 @@ class MainActivity : ComponentActivity() {
                 val ui by vm.ui.collectAsStateWithLifecycle()
                 BackHandler(enabled = ui.screen is Screen.AddContact) { vm.addBack() }
                 BackHandler(enabled = ui.screen is Screen.Chat || ui.screen is Screen.ChangeCodes ||
-                    ui.screen is Screen.ChangeRelay || ui.screen is Screen.Learn || ui.screen is Screen.Settings || ui.screen is Screen.MyInfo || ui.screen is Screen.Donation) {
+                    ui.screen is Screen.ChangeRelay || ui.screen is Screen.Learn || ui.screen is Screen.Settings || ui.screen is Screen.MyInfo ||
+                    ui.screen is Screen.NewGroup || ui.screen is Screen.GroupChat) {
                     vm.goContacts()
+                }
+                BackHandler(enabled = ui.screen is Screen.GroupMembers || ui.screen is Screen.AddGroupMembers) {
+                    when (val s = ui.screen) {
+                        is Screen.GroupMembers -> vm.openGroup(s.key)
+                        is Screen.AddGroupMembers -> vm.openGroup(s.key)
+                        else -> Unit
+                    }
                 }
                 when (val s = ui.screen) {
                     Screen.Loading -> LoadingScreen()
@@ -62,10 +70,13 @@ class MainActivity : ComponentActivity() {
                     Screen.Learn -> LearnScreen(ui, vm)
                     Screen.Settings -> SettingsScreen(ui, vm)
                     Screen.MyInfo -> MyInfoScreen(ui, vm)
-                    Screen.Donation -> DonationScreen(vm)
                     Screen.Contacts -> ContactsScreen(ui, vm)
                     Screen.AddContact -> AddContactScreen(ui, vm)
                     is Screen.Chat -> ChatScreen(s.name, ui, vm)
+                    Screen.NewGroup -> NewGroupScreen(ui, vm)
+                    is Screen.GroupChat -> GroupChatScreen(s.key, ui, vm)
+                    is Screen.GroupMembers -> GroupMembersScreen(s.key, ui, vm)
+                    is Screen.AddGroupMembers -> AddGroupMembersScreen(s.key, ui, vm)
                     is Screen.Fatal -> FatalScreen(s.message, vm)
                 }
             } }

@@ -469,6 +469,15 @@ func recvFrom(s *State, name string) (int, error) {
 				when := time.Unix(p.TS, 0).Local().Format("02/01 15:04:05")
 				fmt.Printf("[%s] !!! %s a changé de relais : son ancienne identité est effacée et il ne peut plus lire cette conversation. Refaites l'appairage pour continuer (remove %s, puis invite ou add).\n", when, name, name)
 				shown++
+			case p.Type == TypeGroupText || p.Type == TypeGroupCtl:
+				id := enc(p.ID[:])
+				if c.seen(id) {
+					break
+				}
+				c.markSeen(id)
+				when := time.Unix(p.TS, 0).Local().Format("02/01 15:04:05")
+				fmt.Println(groupLine(name, when, p.Type, p.Body))
+				shown++
 			case p.Type != TypeText:
 				fmt.Printf("[%s] message n° %d de type %d ignoré\n", name, r.Seq, p.Type)
 			default:

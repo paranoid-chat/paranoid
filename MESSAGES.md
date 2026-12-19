@@ -81,6 +81,10 @@ Types :
 - **2 — alerte « code de destruction »** (corps vide). L'expéditeur a saisi son code de destruction : sa clé privée est détruite. Le destinataire ferme la conversation, affiche « X a utilisé son code de destruction », et n'envoie plus rien à ce contact. L'alerte passe par le ratchet comme un message ordinaire : le relais ne la distingue pas d'un texte.
 - **3 — changement de relais** (corps vide). L'expéditeur change de relais : son identité est effacée juste après l'envoi, sans migration. Le destinataire ferme la conversation comme pour le type 2 (plus aucun envoi), affiche « X a changé de relais », et doit refaire l'appairage avec la nouvelle identité.
 
+- **4 — message de groupe** et **5 — gestion de groupe** : voir « Groupes » ci-dessous.
+
+Un message en échec garde son bloc chiffré dans le coffre : « Renvoyer » redépose exactement le même bloc. Le destinataire ne l'affiche qu'une fois (identifiant déjà vu, ou clé de message déjà effacée).
+
 ### Règles de robustesse
 
 - **Pas de modification sur échec** : la réception travaille sur une copie de la session, qui n'est conservée que si le déchiffrement réussit. Un bloc forgé ou altéré ne désynchronise rien.
@@ -103,3 +107,43 @@ Types :
 - **En-tête en clair** : le relais voit la clé DH courante et les compteurs, donc qui écrit à son tour et combien. Il connaît déjà le nombre de messages par boîte. La spécification prévoit une variante à en-têtes chiffrés.
 - **Réinitialisation** : après `reset` d'un côté, l'autre doit faire de même ; après `remove`, les deux refont l'appairage. Sinon, la session reste désynchronisée.
 
+---
+
+## Groupes (types 4 et 5)
+
+Un groupe n'existe que sur les téléphones, dans l'état chiffré. Un message de groupe est envoyé séparément à chaque membre, dans la session Double Ratchet déjà établie avec lui (bloc version 2, mêmes boîtes). Le relais ne voit que des blocs ordinaires. Aucune nouvelle cryptographie.
+
+**Identifiants.** Groupe = 16 octets aléatoires tirés par le créateur. Membre = sa clé `ik` (32 octets). Le créateur est l'expéditeur de la première liste reçue pour ce groupe ; il figure dans la liste. 20 membres au plus, créateur compris ; au moins 2 contacts choisis à la création.
+
+**Type 4 — message de groupe.** Corps : id du groupe (16) ‖ version de la liste (2, big-endian) ‖ texte UTF-8, **1945 octets** au plus. L'identifiant et l'horodatage du contenu clair servent au dédoublonnage et au tri.
+
+**Type 5 — gestion.** Corps : id du groupe (16) ‖ action (1) ‖ version de la liste (2, big-endian) ‖ données.
+
+| Action | Données |
+|---|---|
+| 1 — liste (création, ajout, retrait, renommage, départ) | longueur du nom (1) ‖ nom UTF-8 (32 caractères, 128 octets au plus) ‖ nombre de membres (1, de 2 à 20) ‖ `ik` de chaque membre (32 chacun) ‖ départ (1 : 1 si la liste retire un membre parti, sinon 0) |
+| 2 — départ | aucune |
+| 3 — prise en charge | nombre (1) ‖ `ik` des membres avec qui l'expéditeur n'est pas appairé (32 chacun) |
+
+**Réception.**
+
+- **Liste** : acceptée si le groupe est inconnu (l'expéditeur devient le créateur ; lui et moi devons figurer dans la liste), ou si l'expéditeur est le créateur, que la liste n'est pas figée et que la version est strictement supérieure. Sinon, rejetée. Une liste où je ne figure plus : « Vous avez été retiré du groupe », plus aucun envoi. Après chaque liste acceptée, j'envoie une prise en charge à tous les membres avec qui je suis appairé.
+- **Message (type 4)** : accepté si le groupe est connu, si l'expéditeur et moi sommes dans la liste en cours, et si l'identifiant n'a pas déjà été vu.
+- **Attente** : un message ou une prise en charge d'un groupe inconnu, ou d'un expéditeur absent de la liste mais avec une version plus récente, attend la liste : 50 éléments au plus en tout, purgés après 7 jours, traités à l'arrivée de la liste.
+- **Départ** : accepté si l'expéditeur est membre ; il est marqué parti. Chez le créateur, l'application publie aussitôt une nouvelle liste sans lui, avec l'indicateur de départ : tous les membres affichent « X a quitté le groupe ».
+- **Prise en charge** : enregistre que le membre gère les groupes, et ses paires manquantes ; elle sert à l'avertissement des paires manquantes et à la coche de l'écran Membres. Le créateur n'en envoie pas : sa liste en tient lieu.
+- **Type 2 ou 3 d'un membre** (code de destruction, changement de relais) : il n'est plus destinataire dans aucun groupe. Si c'est le créateur, la liste est figée, comme après son départ.
+- Un groupe quitté puis effacé redevient inconnu : une nouvelle liste du créateur qui me contient le recrée.
+
+**Envoi.** Destinataires = membres de la liste en cours, sauf moi et les membres partis ou détruits, avec qui la conversation 1-to-1 est prête et non fermée. Ordre aléatoire, délai de 0,3 à 1,2 s tiré au hasard avant chaque dépôt, en arrière-plan. Statut = dépôts réussis sur destinataires (« envoyé à 3 sur 4 ») ; les blocs non déposés sont gardés pour « Renvoyer aux membres manquants ». Listes, départs et prises en charge passent par une file d'envoi gardée dans le coffre, réessayée à chaque relève, abandonnée après 7 jours.
+
+**Ce que ça garantit.** Chaque copie a les propriétés du 1-to-1 : confidentialité, intégrité, authenticité de l'expéditeur, confidentialité persistante, déni plausible. Seul le créateur peut changer la liste. Aucun serveur ne connaît les groupes.
+
+**Limites connues.**
+
+- Le relais voit plusieurs dépôts rapprochés depuis la même adresse IP : il peut deviner la taille d'un groupe. Le délai aléatoire brouille ce signal sans le supprimer.
+- Il n'y a pas de transcription commune : un membre peut envoyer des textes différents à chacun.
+- L'ordre d'affichage suit l'horodatage de l'expéditeur et peut différer d'un membre à l'autre.
+- Deux membres qui ne sont pas contacts entre eux ne reçoivent pas les messages l'un de l'autre.
+- Un membre resté sur une ancienne version ignore les types 4 et 5 sans le savoir ; l'absence de prise en charge le signale aux autres.
+- Un membre retiré garde l'historique déjà reçu.
