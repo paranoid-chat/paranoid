@@ -1,9 +1,11 @@
 package app.paranoid
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.paranoid.core.AppState
+import app.paranoid.core.ClosedException
 import app.paranoid.core.Contact
 import app.paranoid.core.GROUP_MAX
 import app.paranoid.core.Gone
@@ -101,10 +103,13 @@ data class GroupUi(
     val iAmCreator: Boolean,
     val removed: Boolean,
     val frozen: Boolean,
+    val canAdd: Boolean,
     val messages: List<GroupMessageRow>,
     val warnings: List<String>,
     val members: List<MemberRow>,
 )
+
+private const val AUTO_LOCK_MS = 60_000L
 
 const val NO_RELAY_URL = "https://relay.invalid"
 
@@ -135,7 +140,12 @@ data class Ui(
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val store = StateStore(app)
+
+    @Volatile
     private var messenger: Messenger? = null
+    private val uiLock = Any()
+    private val drafts = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private var backgroundAt = 0L
 
     private var pending: AppState? = null
     private var duressJob: Job? = null
@@ -148,6 +158,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val maxGroupText = MAX_GROUP_TEXT
     val groupMax = GROUP_MAX
     val minCode = LockBox.MIN_CODE_LENGTH
+
+    fun draft(key: String): String = drafts[key] ?: ""
+
+    fun setDraft(key: String, text: String) {
+        if (text.isEmpty()) drafts.remove(key) else drafts[key] = text
+    }
+
+    private fun update(m: Messenger, change: (Ui) -> Ui) = synchronized(uiLock) {
+        if (messenger === m) _ui.update(change)
+    }
+
+    private fun closeSession(next: Ui) {
+        messenger?.close()
+        drafts.clear()
+        synchronized(uiLock) {
+            messenger = null
+            _ui.value = next
+        }
+    }
 
     private fun persist(s: AppState) {
         store.save(s)
@@ -256,7 +285,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             MemberRow(k, label(m, ik), ik.contentEquals(g.creator), state, safetyNumber(ik).take(9))
         }
-        return GroupUi(g.key, g.name, g.members.size, g.creator.contentEquals(me), g.removed, g.frozen, messages, warnings, members)
+        return GroupUi(g.key, g.name, g.members.size, g.creator.contentEquals(me), g.removed, g.frozen, g.salt != null, messages, warnings, members)
     }
 
     private fun groupKey(s: Screen): String? = when (s) {
@@ -272,7 +301,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (messenger !== m) return
             val contacts = m.state.contacts.values.map(::rows).sortedByDescending { it.lastTs }
             val groups = m.state.groups.values.map { groupRow(m, it) }.sortedByDescending { it.lastTs }
-            _ui.update { cur ->
+            update(m) { cur ->
                 var target = screen ?: cur.screen
                 val gk = groupKey(target)
                 val g = gk?.let { m.state.groups[it] }
@@ -301,6 +330,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(busy = true, error = null) }
             try {
                 withContext(Dispatchers.IO) { block() }
+            } catch (e: ClosedException) {
             } catch (e: Exception) {
                 _ui.update { it.copy(error = e.message ?: e.toString()) }
                 withContext(Dispatchers.IO) { refresh() }
@@ -315,7 +345,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refresh(Screen.Contacts)
     }
 
-    fun goAdd() = _ui.update { it.copy(screen = Screen.AddContact, add = AddFlow(), error = null, info = null) }
+    fun goAdd() {
+        drafts.remove("addname")
+        drafts.remove("pasted")
+        _ui.update { it.copy(screen = Screen.AddContact, add = AddFlow(), error = null, info = null) }
+    }
 
     fun addBack() {
         val a = _ui.value.add
@@ -375,7 +409,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun unlock(code: String) = action {
         when (val r = store.unlock(code)) {
             StateStore.UnlockResult.Unlocked -> {
-                messenger = Messenger(store.load(), ::persist).also { it.purgeHistory() }
+                messenger = Messenger(store.load(), ::persist).also {
+                    it.recover()
+                    it.purgeHistory()
+                }
                 refresh(Screen.Contacts)
             }
             StateStore.UnlockResult.Duress -> redButton(code)
@@ -386,15 +423,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun redButton(code: String) {
+        messenger?.close()
         val old = runCatching { store.load() }.getOrNull()
-        val m = messenger
-        if (m != null) synchronized(m) { messenger = null }
         var fresh = AppState.newIdentity(old?.relay ?: RelayRef(NO_RELAY_URL, ByteArray(32)))
-        _ui.value = if (old != null) {
+        closeSession(if (old != null) {
             Ui(screen = Screen.Contacts, mySafety = safetyNumber(fresh.ik), relayUrl = fresh.relay.url, relayFp = formatFingerprint(fresh.relay.fp))
         } else {
             Ui(screen = Screen.Contacts, mySafety = safetyNumber(fresh.ik), noRelay = true)
-        }
+        })
         duressJob = viewModelScope.launch(Dispatchers.IO + NonCancellable) {
             store.wipe()
             if (old == null) {
@@ -477,46 +513,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val fresh = Messenger.createIdentity(relay)
         val m = messenger ?: error(tr("application verrouillée", "app locked"))
-        synchronized(m) {
-            runCatching { m.sendAlerts(5_000, TYPE_RELAY_CHANGE) }
-            messenger = null
-            store.wipe()
-            m.state.identitySeed.fill(0)
-            m.state.x25519Priv.fill(0)
-        }
+        runCatching { m.sendAlerts(5_000, TYPE_RELAY_CHANGE) }
+        m.close()
+        store.wipe()
+        m.state.identitySeed.fill(0)
+        m.state.x25519Priv.fill(0)
         pending = fresh
         store.beginNew()
-        _ui.value = Ui(screen = Screen.SetCodes(migrating = false), info = tr("Relais changé. Choisir les codes de la nouvelle identité.", "Relay changed. Choose the codes of the new identity."))
+        closeSession(Ui(screen = Screen.SetCodes(migrating = false), info = tr("Relais changé. Choisir les codes de la nouvelle identité.", "Relay changed. Choose the codes of the new identity.")))
     }
 
     fun lock() {
         autoLockJob?.cancel()
-        val m = messenger ?: return
-        synchronized(m) {
-            messenger = null
-            store.lock()
-        }
-        _ui.value = Ui(screen = Screen.Locked)
+        if (messenger == null) return
+        closeSession(Ui(screen = Screen.Locked))
+        store.lock()
     }
 
     fun onAppBackground() {
+        backgroundAt = SystemClock.elapsedRealtime()
         if (messenger == null) return
         autoLockJob?.cancel()
         autoLockJob = viewModelScope.launch {
-            delay(60_000)
+            delay(AUTO_LOCK_MS)
             lock()
         }
     }
 
     fun onAppForeground() {
         autoLockJob?.cancel()
-        if (messenger != null) pollNow()
+        if (messenger == null) return
+        if (backgroundAt > 0 && SystemClock.elapsedRealtime() - backgroundAt >= AUTO_LOCK_MS) lock() else pollNow()
     }
 
     fun createInvite(name: String) = action {
         val m = messenger ?: return@action
         val invite = m.invite(name)
-        _ui.update { it.copy(add = AddFlow(name.trim(), invite)) }
+        update(m) { it.copy(add = AddFlow(name.trim(), invite)) }
         refresh()
     }
 
@@ -525,7 +558,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         m.state.contacts[name.trim()]?.let { if (it.ik == null) m.removeContact(it.name) }
         val c = m.join(name, invite)
         val sn = safetyNumber(c.ik!!)
-        _ui.update {
+        update(m) {
             it.copy(
                 add = AddFlow(),
                 info = tr("Appairage envoyé à ${c.name}.\n\nSon empreinte : $sn\n\nComparez-la de vive voix avec celle que ${c.name} voit comme « Mon empreinte ».", "Pairing sent to ${c.name}.\n\nTheir fingerprint: $sn\n\nCompare it out loud with what ${c.name} sees as “My fingerprint”."),
@@ -536,11 +569,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun send(name: String, text: String) {
         if (text.isBlank()) return
+        val m = messenger ?: return
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                messenger?.send(name, text)
+                m.send(name, text)
             } catch (e: Exception) {
-                _ui.update { it.copy(error = tr("Échec de l'envoi : ${e.message}", "Sending failed: ${e.message}")) }
+                update(m) { it.copy(error = tr("Échec de l'envoi : ${e.message}", "Sending failed: ${e.message}")) }
             }
             refresh()
         }
@@ -564,7 +598,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun goNewGroup() = _ui.update { it.copy(screen = Screen.NewGroup, error = null, info = null) }
+    fun goNewGroup() {
+        drafts.remove("newgroup")
+        _ui.update { it.copy(screen = Screen.NewGroup, error = null, info = null) }
+    }
 
     fun createGroup(name: String, picks: List<String>) = action {
         val m = messenger ?: return@action
@@ -613,11 +650,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun sendGroup(key: String, text: String) {
         if (text.isBlank()) return
+        val m = messenger ?: return
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                messenger?.sendGroup(key, text)
+                m.sendGroup(key, text)
             } catch (e: Exception) {
-                _ui.update { it.copy(error = tr("Échec de l'envoi : ${e.message}", "Sending failed: ${e.message}")) }
+                update(m) { it.copy(error = tr("Échec de l'envoi : ${e.message}", "Sending failed: ${e.message}")) }
             }
             refresh()
         }
@@ -643,10 +681,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun wipeAll() = viewModelScope.launch(Dispatchers.IO) {
+        closeSession(Ui(screen = Screen.Setup))
         store.wipe()
-        messenger = null
         pending = null
-        _ui.value = Ui(screen = Screen.Setup)
     }
 
     suspend fun pollLoop() {
@@ -664,12 +701,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val m = messenger ?: return true
         return try {
             val r = m.poll()
-            _ui.update { it.copy(connectionError = r.errors.firstOrNull()) }
+            update(m) { it.copy(connectionError = r.errors.firstOrNull()) }
             if (r.received.isNotEmpty() || r.errors.isNotEmpty() || r.rejected > 0 || r.groupChanges > 0) refresh()
             if (m.hasOutbox()) flush()
             r.errors.isEmpty()
+        } catch (e: ClosedException) {
+            true
         } catch (e: Exception) {
-            _ui.update { it.copy(connectionError = e.message) }
+            update(m) { it.copy(connectionError = e.message) }
             false
         }
     }

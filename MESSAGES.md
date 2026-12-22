@@ -113,7 +113,7 @@ Un message en échec garde son bloc chiffré dans le coffre : « Renvoyer » red
 
 Un groupe n'existe que sur les téléphones, dans l'état chiffré. Un message de groupe est envoyé séparément à chaque membre, dans la session Double Ratchet déjà établie avec lui (bloc version 2, mêmes boîtes). Le relais ne voit que des blocs ordinaires. Aucune nouvelle cryptographie.
 
-**Identifiants.** Groupe = 16 octets aléatoires tirés par le créateur. Membre = sa clé `ik` (32 octets). Le créateur est l'expéditeur de la première liste reçue pour ce groupe ; il figure dans la liste. 20 membres au plus, créateur compris ; au moins 2 contacts choisis à la création.
+**Identifiants.** Groupe = 16 premiers octets de SHA-256(« paranoid-group-v1 » ‖ `ik` du créateur ‖ sel aléatoire de 16 octets) : personne d'autre ne peut se faire passer pour le créateur (depuis la 3.0.1). Membre = sa clé `ik` (32 octets). Le créateur est l'expéditeur de la première liste reçue pour ce groupe ; il figure dans la liste. 20 membres au plus, créateur compris ; au moins 2 contacts choisis à la création.
 
 **Type 4 — message de groupe.** Corps : id du groupe (16) ‖ version de la liste (2, big-endian) ‖ texte UTF-8, **1945 octets** au plus. L'identifiant et l'horodatage du contenu clair servent au dédoublonnage et au tri.
 
@@ -121,17 +121,17 @@ Un groupe n'existe que sur les téléphones, dans l'état chiffré. Un message d
 
 | Action | Données |
 |---|---|
-| 1 — liste (création, ajout, retrait, renommage, départ) | longueur du nom (1) ‖ nom UTF-8 (32 caractères, 128 octets au plus) ‖ nombre de membres (1, de 2 à 20) ‖ `ik` de chaque membre (32 chacun) ‖ départ (1 : 1 si la liste retire un membre parti, sinon 0) |
+| 1 — liste (création, ajout, retrait, renommage, départ) | longueur du nom (1) ‖ nom UTF-8 (32 caractères, 128 octets au plus) ‖ nombre de membres (1, de 2 à 20) ‖ `ik` de chaque membre (32 chacun) ‖ départ (1 : 1 si la liste retire un membre parti, sinon 0) ‖ sel du groupe (16) |
 | 2 — départ | aucune |
 | 3 — prise en charge | nombre (1) ‖ `ik` des membres avec qui l'expéditeur n'est pas appairé (32 chacun) |
 
 **Réception.**
 
-- **Liste** : acceptée si le groupe est inconnu (l'expéditeur devient le créateur ; lui et moi devons figurer dans la liste), ou si l'expéditeur est le créateur, que la liste n'est pas figée et que la version est strictement supérieure. Sinon, rejetée. Une liste où je ne figure plus : « Vous avez été retiré du groupe », plus aucun envoi. Après chaque liste acceptée, j'envoie une prise en charge à tous les membres avec qui je suis appairé.
+- **Liste** : acceptée si le groupe est inconnu (l'expéditeur devient le créateur ; lui et moi devons figurer dans la liste, et l'identifiant du groupe doit correspondre à sa clé et au sel), ou si l'expéditeur est le créateur, que la liste n'est pas figée et que la version est strictement supérieure. Sinon, rejetée. Une liste où je ne figure plus : « Vous avez été retiré du groupe », plus aucun envoi. Après chaque liste acceptée, j'envoie une prise en charge à tous les membres avec qui je suis appairé.
 - **Message (type 4)** : accepté si le groupe est connu, si l'expéditeur et moi sommes dans la liste en cours, et si l'identifiant n'a pas déjà été vu.
 - **Attente** : un message ou une prise en charge d'un groupe inconnu, ou d'un expéditeur absent de la liste mais avec une version plus récente, attend la liste : 50 éléments au plus en tout, purgés après 7 jours, traités à l'arrivée de la liste.
 - **Départ** : accepté si l'expéditeur est membre ; il est marqué parti. Chez le créateur, l'application publie aussitôt une nouvelle liste sans lui, avec l'indicateur de départ : tous les membres affichent « X a quitté le groupe ».
-- **Prise en charge** : enregistre que le membre gère les groupes, et ses paires manquantes ; elle sert à l'avertissement des paires manquantes et à la coche de l'écran Membres. Le créateur n'en envoie pas : sa liste en tient lieu.
+- **Prise en charge** : enregistre que le membre gère les groupes, et ses paires manquantes ; elle sert à l'avertissement des paires manquantes et à la coche de l'écran Membres. Elle est renvoyée dès qu'une paire change (appairage ou suppression d'un contact). À la réception d'une liste, le créateur n'en envoie pas : sa liste en tient lieu.
 - **Type 2 ou 3 d'un membre** (code de destruction, changement de relais) : il n'est plus destinataire dans aucun groupe. Si c'est le créateur, la liste est figée, comme après son départ.
 - Un groupe quitté puis effacé redevient inconnu : une nouvelle liste du créateur qui me contient le recrée.
 

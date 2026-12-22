@@ -136,7 +136,6 @@ class GroupTest {
         assertEquals(listOf("salut"), a.only().texts())
         assertTrue(c.only().texts().isEmpty())
         w.pair("b", "c")
-        a.renameGroup(key, "Projet 2")
         w.round()
         assertTrue(b.missingPairs(key).isEmpty())
         assertTrue(a.missingPairs(key).isEmpty())
@@ -166,7 +165,7 @@ class GroupTest {
         val key = a.createGroup("Projet", listOf("b", "c"))
         w.round()
         val g = c.only()
-        val forged = GroupCodec.ctl(GroupCtl(g.id, GROUP_ACT_LIST, 9, GroupCodec.list(GroupList("Piraté", listOf(b.state.ik, c.state.ik), false))))
+        val forged = GroupCodec.ctl(GroupCtl(g.id, GROUP_ACT_LIST, 9, GroupCodec.list(GroupList("Piraté", listOf(b.state.ik, c.state.ik), false, g.salt!!))))
         b.enqueueForTest(c.state.ik, TYPE_GROUP_CTL, forged)
         w.round()
         assertEquals("Projet", c.only().name)
@@ -175,7 +174,7 @@ class GroupTest {
         w.round()
         assertEquals("Nouveau", c.only().name)
         assertEquals(2, c.only().version)
-        val old = GroupCodec.ctl(GroupCtl(g.id, GROUP_ACT_LIST, 2, GroupCodec.list(GroupList("Ancien", listOf(a.state.ik, b.state.ik, c.state.ik), false))))
+        val old = GroupCodec.ctl(GroupCtl(g.id, GROUP_ACT_LIST, 2, GroupCodec.list(GroupList("Ancien", listOf(a.state.ik, b.state.ik, c.state.ik), false, g.salt!!))))
         a.enqueueForTest(c.state.ik, TYPE_GROUP_CTL, old)
         w.round()
         assertEquals("Nouveau", c.only().name)
@@ -325,7 +324,7 @@ class GroupTest {
             fail("1946 octets acceptés")
         } catch (e: IllegalArgumentException) {
         }
-        assertNull(GroupCodec.list(GroupCodec.list(GroupList("n", List(20) { randomBytes(32) }, false)) + randomBytes(32)))
+        assertNull(GroupCodec.list(GroupCodec.list(GroupList("n", List(20) { randomBytes(32) }, false, randomBytes(16))) + randomBytes(32)))
     }
 
     @Test

@@ -61,7 +61,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -287,8 +286,8 @@ fun ContactsScreen(ui: Ui, vm: MainViewModel) {
 @Composable
 fun AddContactScreen(ui: Ui, vm: MainViewModel) {
     val ctx = LocalContext.current
-    var name by rememberSaveable(ui.add.name) { mutableStateOf(ui.add.name) }
-    var pasted by rememberSaveable { mutableStateOf("") }
+    var name by remember(ui.add.name) { mutableStateOf(ui.add.name.ifEmpty { vm.draft("addname") }) }
+    var pasted by remember { mutableStateOf(vm.draft("pasted")) }
     val row = ui.contacts.firstOrNull { it.name == ui.add.name }
     val scanner = rememberLauncherForActivityResult(ScanContract()) { r ->
         r.contents?.let { vm.addScanned(name, it) }
@@ -324,7 +323,7 @@ fun AddContactScreen(ui: Ui, vm: MainViewModel) {
                 Button(onClick = { vm.goChangeRelay() }, modifier = Modifier.fillMaxWidth()) { Text(tr("Changer de relais", "Change relay")) }
             } else if (invite == null) {
                 Text(tr("L'un affiche son QR, l'autre le scanne.", "One shows their QR, the other scans it."))
-                OutlinedTextField(name, { name = it }, label = { Text(tr("Nom du contact (reste sur ce téléphone)", "Contact name (stays on this phone)")) },
+                OutlinedTextField(name, { name = it; vm.setDraft("addname", it) }, label = { Text(tr("Nom du contact (reste sur ce téléphone)", "Contact name (stays on this phone)")) },
                     singleLine = true, modifier = Modifier.fillMaxWidth())
                 Button(onClick = { vm.createInvite(name) }, enabled = name.isNotBlank() && !ui.busy, modifier = Modifier.fillMaxWidth()) {
                     Text(if (ui.busy) tr("Création de la boîte…", "Creating the box…") else tr("Afficher mon QR", "Show my QR"))
@@ -340,7 +339,7 @@ fun AddContactScreen(ui: Ui, vm: MainViewModel) {
                 ) { Text(if (ui.busy) tr("Envoi de l'appairage…", "Sending the pairing…") else tr("Scanner son QR", "Scan their QR")) }
                 HorizontalDivider()
                 Text(tr("Si vous avez reçu le contenu du QR par texte : le coller ici.", "If you received the QR content as text: paste it here."), style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(pasted, { pasted = it }, label = { Text(tr("Contenu du QR", "QR content")) },
+                OutlinedTextField(pasted, { pasted = it; vm.setDraft("pasted", it) }, label = { Text(tr("Contenu du QR", "QR content")) },
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.fillMaxWidth())
                 OutlinedButton(onClick = { vm.addScanned(name, pasted) }, enabled = name.isNotBlank() && pasted.isNotBlank() && !ui.busy,
                     modifier = Modifier.fillMaxWidth()) { Text(tr("Ajouter depuis le texte", "Add from text")) }
@@ -381,7 +380,7 @@ fun AddContactScreen(ui: Ui, vm: MainViewModel) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(name: String, ui: Ui, vm: MainViewModel) {
-    var text by rememberSaveable(name) { mutableStateOf("") }
+    var text by remember(name) { mutableStateOf(vm.draft("c:$name")) }
     var menu by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<String?>(null) }
     val list = rememberLazyListState()
@@ -435,13 +434,13 @@ fun ChatScreen(name: String, ui: Ui, vm: MainViewModel) {
                             null
                         }
                     OutlinedTextField(
-                        text, { text = it }, modifier = Modifier.weight(1f), maxLines = 5,
+                        text, { text = it; vm.setDraft("c:$name", it) }, modifier = Modifier.weight(1f), maxLines = 5,
                         placeholder = { Text("Message") },
                         isError = bytes > vm.maxText,
                         supportingText = counter,
                     )
                     IconButton(
-                        onClick = { vm.send(name, text); text = "" },
+                        onClick = { vm.send(name, text); text = ""; vm.setDraft("c:$name", "") },
                         enabled = text.isNotBlank() && bytes <= vm.maxText,
                     ) { Icon(Icons.AutoMirrored.Filled.Send, tr("Envoyer", "Send")) }
                 }

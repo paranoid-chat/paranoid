@@ -20,7 +20,12 @@ class GroupText(val gid: ByteArray, val version: Int, val text: ByteArray)
 
 class GroupCtl(val gid: ByteArray, val action: Byte, val version: Int, val data: ByteArray)
 
-class GroupList(val name: String, val members: List<ByteArray>, val departure: Boolean)
+class GroupList(val name: String, val members: List<ByteArray>, val departure: Boolean, val salt: ByteArray)
+
+private const val GROUP_ID_INFO = "paranoid-group-v1"
+
+fun groupId(creatorIk: ByteArray, salt: ByteArray): ByteArray =
+    sha256(GROUP_ID_INFO.toByteArray(), creatorIk, salt).copyOf(GROUP_ID_LEN)
 
 private fun u16(b: ByteArray, o: Int) = ((b[o].toInt() and 0xff) shl 8) or (b[o + 1].toInt() and 0xff)
 
@@ -52,10 +57,10 @@ internal object GroupCodec {
 
     fun list(l: GroupList): ByteArray {
         val name = l.name.toByteArray(Charsets.UTF_8)
-        require(name.size in 1..128 && l.members.size in 2..GROUP_MAX && l.members.all { it.size == 32 })
+        require(name.size in 1..128 && l.members.size in 2..GROUP_MAX && l.members.all { it.size == 32 } && l.salt.size == GROUP_ID_LEN)
         var out = byteArrayOf(name.size.toByte()) + name + byteArrayOf(l.members.size.toByte())
         for (m in l.members) out += m
-        return out + byteArrayOf(if (l.departure) 1 else 0)
+        return out + byteArrayOf(if (l.departure) 1 else 0) + l.salt
     }
 
     fun list(b: ByteArray): GroupList? {
@@ -65,10 +70,10 @@ internal object GroupCodec {
         val name = b.copyOfRange(1, 1 + nl).toString(Charsets.UTF_8)
         if (name.isBlank() || name.length > GROUP_NAME_MAX) return null
         val n = b[1 + nl].toInt() and 0xff
-        if (n !in 2..GROUP_MAX || b.size != 1 + nl + 1 + 32 * n + 1) return null
+        if (n !in 2..GROUP_MAX || b.size != 1 + nl + 1 + 32 * n + 1 + GROUP_ID_LEN) return null
         val members = List(n) { b.copyOfRange(2 + nl + 32 * it, 2 + nl + 32 * (it + 1)) }
         if (members.map { b64(it) }.toSet().size != n) return null
-        return GroupList(name, members, b[b.size - 1].toInt() == 1)
+        return GroupList(name, members, b[b.size - GROUP_ID_LEN - 1].toInt() == 1, b.copyOfRange(b.size - GROUP_ID_LEN, b.size))
     }
 
     fun ack(missing: List<ByteArray>): ByteArray {

@@ -38,7 +38,7 @@ class GroupMessage(
 
 class GroupAck(val version: Int, val missing: List<ByteArray>)
 
-class Group(val id: ByteArray, var name: String, val creator: ByteArray) {
+class Group(val id: ByteArray, var name: String, val creator: ByteArray, val salt: ByteArray? = null) {
     var version: Int = 0
     var members: List<ByteArray> = emptyList()
     val gone: MutableMap<String, Gone> = LinkedHashMap()
@@ -97,7 +97,7 @@ class AppState(
 
 internal object StateCodec {
     private const val MAGIC = 0x50524E44
-    private const val VERSION = 7
+    private const val VERSION = 8
 
     fun encode(s: AppState): ByteArray {
         val bos = ByteArrayOutputStream()
@@ -126,7 +126,7 @@ internal object StateCodec {
             repeat(i.readInt()) { val c = i.contact(version); s.contacts[c.name] = c }
             if (version >= 6) s.historySeconds = i.readLong().coerceAtLeast(0)
             if (version >= 7) {
-                repeat(i.readInt()) { val g = i.group(); s.groups[g.key] = g }
+                repeat(i.readInt()) { val g = i.group(version); s.groups[g.key] = g }
                 repeat(i.readInt()) { s.pendingGroup.add(PendingGroup(i.bytes(), i.readByte(), i.bytes(), i.readLong(), i.bytes(), i.readLong())) }
                 repeat(i.readInt()) { s.outbox.add(OutItem(i.bytes(), i.bytes(), i.readLong())) }
             }
@@ -176,7 +176,7 @@ internal object StateCodec {
     }
 
     private fun DataOutputStream.group(g: Group) {
-        bytes(g.id); writeUTF(g.name); bytes(g.creator); writeInt(g.version)
+        bytes(g.id); writeUTF(g.name); bytes(g.creator); opt(g.salt); writeInt(g.version)
         writeInt(g.members.size); for (m in g.members) bytes(m)
         writeInt(g.gone.size); for ((k, v) in g.gone) { writeUTF(k); writeInt(v.ordinal) }
         writeInt(g.acks.size)
@@ -193,8 +193,8 @@ internal object StateCodec {
         }
     }
 
-    private fun DataInputStream.group(): Group {
-        val g = Group(bytes(), readUTF(), bytes())
+    private fun DataInputStream.group(version: Int): Group {
+        val g = Group(bytes(), readUTF(), bytes(), if (version >= 8) opt() else null)
         g.version = readInt()
         g.members = List(readInt()) { bytes() }
         repeat(readInt()) { g.gone[readUTF()] = Gone.entries[readInt()] }

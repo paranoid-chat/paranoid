@@ -6,6 +6,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.AtomicFile
 import app.paranoid.core.Aead
 import app.paranoid.core.AppState
@@ -23,6 +25,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 class StateStore(context: Context) {
     private val strongBoxFeature = context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
+    private val bootCount = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
     enum class Status { EMPTY, LEGACY, LOCKED }
 
     sealed interface UnlockResult {
@@ -88,9 +91,10 @@ class StateStore(context: Context) {
 
     @Synchronized
     fun unlock(code: String): UnlockResult {
-        val (failures, last) = attempts()
-        val wait = LockThrottle.delaySeconds(failures) - (System.currentTimeMillis() / 1000 - last)
+        val (failures, since) = attempts()
+        val wait = LockThrottle.delaySeconds(failures) - since
         if (wait > 0) return UnlockResult.Throttled(wait)
+        writeAttempts(failures + 1)
         val raw = lockFile.readFully()
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.DECRYPT_MODE, keystoreKey(create = false), GCMParameterSpec(128, raw.copyOfRange(0, 12)))
@@ -178,13 +182,18 @@ class StateStore(context: Context) {
         }
     }
 
-    private fun attempts(): Pair<Int, Long> = runCatching {
-        val p = attemptsFile.readFully().toString(Charsets.US_ASCII).trim().split(" ")
-        p[0].toInt() to p[1].toLong()
-    }.getOrDefault(0 to 0L)
+    private fun attempts(): Pair<Int, Long> {
+        val p = runCatching { attemptsFile.readFully().toString(Charsets.US_ASCII).trim().split(" ") }.getOrNull() ?: return 0 to 0L
+        val n = p[0].toIntOrNull() ?: return 0 to 0L
+        val at = p.getOrNull(1)?.toLongOrNull()
+        val since = if (at == null) -1L else SystemClock.elapsedRealtime() / 1000 - at
+        if (p.size == 3 && p[2].toIntOrNull() == bootCount && since >= 0) return n to since
+        writeAttempts(n)
+        return n to 0L
+    }
 
     private fun writeAttempts(n: Int) =
-        write(attemptsFile, "$n ${System.currentTimeMillis() / 1000}".toByteArray(Charsets.US_ASCII))
+        write(attemptsFile, "$n ${SystemClock.elapsedRealtime() / 1000} $bootCount".toByteArray(Charsets.US_ASCII))
 
     private fun resetAttempts() {
         attemptsFile.delete()

@@ -16,8 +16,8 @@ android {
         applicationId = "app.paranoid"
         minSdk = 29
         targetSdk = 36
-        versionCode = 28
-        versionName = "3.0.0"
+        versionCode = 29
+        versionName = "3.0.1"
     }
 
     signingConfigs {

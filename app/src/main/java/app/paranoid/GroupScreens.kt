@@ -47,7 +47,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,7 +91,7 @@ private fun ContactPicker(ui: Ui, exclude: Set<String>, max: Int, picked: Set<St
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewGroupScreen(ui: Ui, vm: MainViewModel) {
-    var name by rememberSaveable { mutableStateOf("") }
+    var name by remember { mutableStateOf(vm.draft("newgroup")) }
     var picked by remember { mutableStateOf(setOf<String>()) }
     val anyReady = ui.contacts.any { it.ready && !it.burned }
     Scaffold(
@@ -111,7 +110,7 @@ fun NewGroupScreen(ui: Ui, vm: MainViewModel) {
             if (!anyReady) {
                 Text(tr("Aucun contact prêt. Un groupe se crée avec des contacts dont l'appairage est terminé.", "No ready contacts. A group is created with contacts whose pairing is complete."))
             } else {
-            OutlinedTextField(name, { name = it }, label = { Text(tr("Nom du groupe (visible par les membres)", "Group name (visible to members)")) },
+            OutlinedTextField(name, { name = it; vm.setDraft("newgroup", it) }, label = { Text(tr("Nom du groupe (visible par les membres)", "Group name (visible to members)")) },
                 singleLine = true, modifier = Modifier.fillMaxWidth())
             Text(tr("Membres : contacts dont l'appairage est terminé. 19 au plus.", "Members: contacts whose pairing is complete. 19 at most."))
             Text(tr("Tous les membres doivent être contacts entre eux pour recevoir les messages de chacun.", "All members must be contacts with each other to receive everyone's messages."),
@@ -168,7 +167,7 @@ fun AddGroupMembersScreen(key: String, ui: Ui, vm: MainViewModel) {
 @Composable
 fun GroupChatScreen(key: String, ui: Ui, vm: MainViewModel) {
     val g = ui.group ?: return
-    var text by rememberSaveable(key) { mutableStateOf("") }
+    var text by remember(key) { mutableStateOf(vm.draft("g:$key")) }
     var menu by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<String?>(null) }
     var removeIk by remember { mutableStateOf<MemberRow?>(null) }
@@ -192,7 +191,7 @@ fun GroupChatScreen(key: String, ui: Ui, vm: MainViewModel) {
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text(tr("Membres", "Members")) }, onClick = { menu = false; vm.goGroupMembers(key) })
                         if (canManage) {
-                            DropdownMenuItem(text = { Text(tr("Ajouter des membres", "Add members")) }, onClick = { menu = false; vm.goAddGroupMembers(key) })
+                            if (g.canAdd) DropdownMenuItem(text = { Text(tr("Ajouter des membres", "Add members")) }, onClick = { menu = false; vm.goAddGroupMembers(key) })
                             if (g.memberCount > 2) {
                                 DropdownMenuItem(text = { Text(tr("Retirer un membre", "Remove a member")) }, onClick = { menu = false; confirm = "pick" })
                             }
@@ -232,13 +231,13 @@ fun GroupChatScreen(key: String, ui: Ui, vm: MainViewModel) {
                                 null
                             }
                         OutlinedTextField(
-                            text, { text = it }, modifier = Modifier.weight(1f), maxLines = 5,
+                            text, { text = it; vm.setDraft("g:$key", it) }, modifier = Modifier.weight(1f), maxLines = 5,
                             placeholder = { Text("Message") },
                             isError = bytes > vm.maxGroupText,
                             supportingText = counter,
                         )
                         IconButton(
-                            onClick = { vm.sendGroup(key, text); text = "" },
+                            onClick = { vm.sendGroup(key, text); text = ""; vm.setDraft("g:$key", "") },
                             enabled = text.isNotBlank() && bytes <= vm.maxGroupText,
                         ) { Icon(Icons.AutoMirrored.Filled.Send, tr("Envoyer", "Send")) }
                     }

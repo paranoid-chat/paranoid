@@ -1,5 +1,7 @@
 package app.paranoid.core
 
+class ClosedException : IllegalStateException("session fermée")
+
 class Messenger(
     val state: AppState,
     private val persist: (AppState) -> Unit,
@@ -18,11 +20,56 @@ class Messenger(
 
     private val me: ByteArray by lazy { state.ik }
     private var groupChanges = 0
+    private val persistLock = Any()
+    private val pollLock = java.util.concurrent.locks.ReentrantLock()
+    private val pairLock = Any()
+    private val sendLock = Any()
+
+    @Volatile
+    private var closed = false
     private val flushing = java.util.concurrent.atomic.AtomicBoolean(false)
 
     val safetyNumber: String get() = safetyNumber(state.ik)
 
-    private fun save() = persist(state)
+    fun close() {
+        synchronized(persistLock) { closed = true }
+    }
+
+    private fun ensureOpen() {
+        if (closed) throw ClosedException()
+    }
+
+    private fun save() {
+        synchronized(persistLock) {
+            ensureOpen()
+            persist(state)
+        }
+    }
+
+    private fun saveIfOpen() {
+        try {
+            save()
+        } catch (ex: ClosedException) {
+        }
+    }
+
+    @Synchronized
+    fun recover() {
+        var changed = false
+        for (c in state.contacts.values) for (m in c.messages) {
+            if (m.status == MessageStatus.SENDING) {
+                m.status = MessageStatus.FAILED
+                changed = true
+            }
+        }
+        for (g in state.groups.values) for (m in g.messages) {
+            if (m.status == MessageStatus.SENDING) {
+                m.status = if (m.sent == 0) MessageStatus.FAILED else MessageStatus.SENT
+                changed = true
+            }
+        }
+        if (changed) save()
+    }
 
     private fun contact(name: String) = state.contacts[name] ?: throw IllegalArgumentException("contact $name inconnu")
 
@@ -42,41 +89,68 @@ class Messenger(
         return MyBox(relay, boxId, writeId, readSeed)
     }
 
-    @Synchronized
-    fun invite(name: String): String {
+    fun invite(name: String): String = synchronized(pairLock) {
         val n = checkName(name)
-        val c = state.contacts[n] ?: Contact(n)
-        if (c.ik != null) throw InviteException(tr("$n est déjà appairé : supprimer le contact pour recommencer", "$n is already paired: delete the contact to start over"))
-        val box = c.myBox ?: newBox(state.relay).also { c.myBox = it }
-        val secret = c.pairSecret ?: randomBytes(PAIR_SECRET_LEN).also { c.pairSecret = it }
-        state.contacts[n] = c
-        save()
-        return Invite(state.ik, state.xk, listOf(InviteRelay(box.relay.url, box.relay.fp, box.writeId)), secret).encode()
+        val old = synchronized(this) {
+            ensureOpen()
+            val c = state.contacts[n]
+            if (c?.ik != null) throw InviteException(tr("$n est déjà appairé : supprimer le contact pour recommencer", "$n is already paired: delete the contact to start over"))
+            c?.myBox
+        }
+        val box = old ?: newBox(state.relay)
+        synchronized(this) {
+            ensureOpen()
+            val c = state.contacts[n] ?: Contact(n)
+            c.myBox = box
+            val secret = c.pairSecret ?: randomBytes(PAIR_SECRET_LEN).also { c.pairSecret = it }
+            state.contacts[n] = c
+            save()
+            Invite(state.ik, state.xk, listOf(InviteRelay(box.relay.url, box.relay.fp, box.writeId)), secret).encode()
+        }
     }
 
-    @Synchronized
-    fun join(name: String, invite: String): Contact {
+    private fun checkNew(n: String, ik: ByteArray) {
+        if (state.contacts.containsKey(n)) throw InviteException(tr("le contact $n existe déjà : le supprimer ou choisir un autre nom", "contact $n already exists: delete it or choose another name"))
+        contactByIk(ik)?.let {
+            throw InviteException(tr("cette identité est déjà enregistrée sous le nom ${it.name}", "this identity is already saved as ${it.name}"))
+        }
+    }
+
+    fun join(name: String, invite: String): Contact = synchronized(pairLock) {
         val n = checkName(name)
         val inv = Invite.decode(invite)
         if (inv.ik.contentEquals(state.ik)) throw InviteException(tr("c'est votre propre invitation", "this is your own invitation"))
-        if (state.contacts.containsKey(n)) throw InviteException(tr("le contact $n existe déjà : le supprimer ou choisir un autre nom", "contact $n already exists: delete it or choose another name"))
-        state.contacts.values.firstOrNull { it.ik?.contentEquals(inv.ik) == true }?.let {
-            throw InviteException(tr("cette identité est déjà enregistrée sous le nom ${it.name}", "this identity is already saved as ${it.name}"))
+        synchronized(this) {
+            ensureOpen()
+            checkNew(n, inv.ik)
         }
         val r = inv.relays.first()
         val their = TheirBox(RelayRef(r.url, r.fp), r.writeId)
         val box = newBox(state.relay)
         try {
             val blob = Pairing.seal(state.identitySeed, inv.ik, inv.xk, inv.secret, PairPayload(state.ik, state.xk, box.writeId, box.relay))
+            ensureOpen()
             clientFor(their.relay).deposit(their.writeId, blob)
+            synchronized(this) {
+                ensureOpen()
+                checkNew(n, inv.ik)
+                val c = Contact(n).also { it.ik = inv.ik; it.xk = inv.xk; it.myBox = box; it.their = their }
+                state.contacts[n] = c
+                pairsChanged(inv.ik)
+                save()
+                c
+            }
         } catch (ex: Exception) {
             runCatching { clientFor(box.relay).deleteBox(box.boxId, box.readSeed) }
             throw ex
         }
-        val c = Contact(n).also { it.ik = inv.ik; it.xk = inv.xk; it.myBox = box; it.their = their }
-        state.contacts[n] = c
-        save()
-        return c
+    }
+
+    private fun pairsChanged(ik: ByteArray) {
+        for (g in state.groups.values) if (!g.removed && g.isMember(ik) && active(g, ik)) {
+            sendAck(g)
+            groupChanges++
+        }
     }
 
     private fun completePairing(c: Contact, blob: ByteArray): Boolean {
@@ -89,41 +163,51 @@ class Messenger(
         c.their = TheirBox(p.relay, p.writeId)
         secret.fill(0)
         c.pairSecret = null
+        pairsChanged(p.ik)
         return true
     }
 
-    @Synchronized
-    fun send(name: String, text: String): ChatMessage {
-        val c = contact(name)
-        val their = c.their
-        if (c.burned) throw IllegalStateException(tr("$name a effacé son identité : impossible de lui écrire", "$name erased their identity: they can no longer be reached"))
-        if (!c.ready || their == null) throw IllegalStateException(tr("$name n'a pas encore scanné votre QR", "$name has not scanned your QR yet"))
-        val body = text.toByteArray(Charsets.UTF_8)
-        require(body.size <= MAX_TEXT) { tr("message trop long (${body.size} octets, max $MAX_TEXT)", "message too long (${body.size} bytes, max $MAX_TEXT)") }
-        val id = randomBytes(16)
-        val ts = System.currentTimeMillis() / 1000
-        val e = env(c)
-        val blob = session(c, e).encrypt(e, encodeInner(Plain(TYPE_TEXT, id, ts, body)))
-        val msg = ChatMessage(id, true, ts, text, MessageStatus.SENDING)
-        c.messages.add(msg)
-        save()
-        try {
-            clientFor(their.relay).deposit(their.writeId, blob)
-            msg.status = MessageStatus.SENT
-        } catch (ex: Exception) {
-            msg.status = MessageStatus.FAILED
-            msg.retries.add(Retry(c.ik!!, blob))
-            save()
-            throw ex
-        }
-        save()
-        return msg
-    }
-
-    fun resend(name: String, id: ByteArray): Boolean {
+    fun send(name: String, text: String): ChatMessage = synchronized(sendLock) {
         val job: Job
         val msg: ChatMessage
         synchronized(this) {
+            ensureOpen()
+            val c = contact(name)
+            val their = c.their
+            if (c.burned) throw IllegalStateException(tr("$name a effacé son identité : impossible de lui écrire", "$name erased their identity: they can no longer be reached"))
+            if (!c.ready || their == null) throw IllegalStateException(tr("$name n'a pas encore scanné votre QR", "$name has not scanned your QR yet"))
+            val body = text.toByteArray(Charsets.UTF_8)
+            require(body.size <= MAX_TEXT) { tr("message trop long (${body.size} octets, max $MAX_TEXT)", "message too long (${body.size} bytes, max $MAX_TEXT)") }
+            val id = randomBytes(16)
+            val ts = now()
+            job = Job(c.ik!!, their, seal(c, TYPE_TEXT, id, ts, body))
+            msg = ChatMessage(id, true, ts, text, MessageStatus.SENDING)
+            msg.retries.add(Retry(job.ik, job.blob))
+            c.messages.add(msg)
+            save()
+        }
+        deliverOne(msg, job)?.let { throw it }
+        msg
+    }
+
+    private fun deliverOne(msg: ChatMessage, job: Job): Throwable? {
+        val err = runCatching {
+            ensureOpen()
+            clientFor(job.box.relay).deposit(job.box.writeId, job.blob)
+        }.exceptionOrNull()
+        synchronized(this) {
+            msg.status = if (err == null) MessageStatus.SENT else MessageStatus.FAILED
+            if (err == null) msg.retries.clear()
+            saveIfOpen()
+        }
+        return err
+    }
+
+    fun resend(name: String, id: ByteArray): Boolean = synchronized(sendLock) {
+        val job: Job
+        val msg: ChatMessage
+        synchronized(this) {
+            ensureOpen()
             val c = contact(name)
             msg = c.messages.firstOrNull { it.outgoing && it.id.contentEquals(id) && it.status == MessageStatus.FAILED } ?: return false
             val r = msg.retries.firstOrNull() ?: return false
@@ -133,32 +217,38 @@ class Messenger(
             msg.status = MessageStatus.SENDING
             save()
         }
-        val ok = runCatching { clientFor(job.box.relay).deposit(job.box.writeId, job.blob) }.isSuccess
-        synchronized(this) {
-            msg.status = if (ok) MessageStatus.SENT else MessageStatus.FAILED
-            if (ok) msg.retries.clear()
-            save()
-        }
-        return ok
+        deliverOne(msg, job) == null
     }
 
-    @Synchronized
     fun poll(): PollResult {
         val received = ArrayList<Pair<Contact, ChatMessage>>()
         val errors = ArrayList<String>()
         var rejected = 0
-        groupChanges = 0
-        for (c in state.contacts.values.toList()) {
-            try {
-                rejected += pollContact(c, received)
-            } catch (ex: Exception) {
-                errors.add("${c.name} : ${ex.message}")
+        pollLock.lock()
+        try {
+            val contacts = synchronized(this) {
+                ensureOpen()
+                groupChanges = 0
+                state.contacts.values.toList()
             }
+            for (c in contacts) {
+                try {
+                    rejected += pollContact(c, received)
+                } catch (ex: ClosedException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    errors.add("${c.name} : ${ex.message}")
+                }
+            }
+            return synchronized(this) {
+                val cutoff = now() - GROUP_PENDING_SECONDS
+                if (state.pendingGroup.removeAll { it.received < cutoff }) save()
+                purgeHistory()
+                PollResult(received, rejected, errors, groupChanges)
+            }
+        } finally {
+            pollLock.unlock()
         }
-        val cutoff = now() - GROUP_PENDING_SECONDS
-        if (state.pendingGroup.removeAll { it.received < cutoff }) save()
-        purgeHistory()
-        return PollResult(received, rejected, errors, groupChanges)
     }
 
     private fun expired(m: ChatMessage, cutoff: Long) =
@@ -201,73 +291,82 @@ class Messenger(
     }
 
     private fun pollContact(c: Contact, out: MutableList<Pair<Contact, ChatMessage>>): Int {
-        val box = c.myBox ?: return 0
-        val client = clientFor(box.relay)
-        if (c.ik == null && c.pairSecret == null) return 0
         var rejected = 0
         while (true) {
-            val (recs, more) = client.fetch(box.boxId, box.readSeed, box.lastSeq)
-            if (recs.isEmpty()) return rejected
-            for (r in recs) {
-                if (c.ik == null) {
-                    if (!completePairing(c, r.blob)) rejected++
-                    box.lastSeq = r.seq
-                    continue
-                }
-                try {
-                    val e = env(c)
-                    val p = decodeInner(session(c, e).decrypt(e, r.blob))
-                    val id = b64(p.id)
-                    val ts = minOf(p.ts, System.currentTimeMillis() / 1000)
-                    if ((p.type == TYPE_GROUP_TEXT || p.type == TYPE_GROUP_CTL) && id !in c.seen) {
-                        c.seen.addLast(id)
-                        while (c.seen.size > 500) c.seen.removeFirst()
-                        handleGroup(c.ik!!, p.type, p.id, ts, p.body)
-                    } else if ((p.type == TYPE_TEXT || p.type == TYPE_ALERT || p.type == TYPE_RELAY_CHANGE) && id !in c.seen) {
-                        c.seen.addLast(id)
-                        while (c.seen.size > 500) c.seen.removeFirst()
-                        val m = when (p.type) {
-                            TYPE_ALERT -> {
-                                c.burned = true
-                                markGone(c.ik!!, Gone.ALERT)
-                                ChatMessage(p.id, false, ts, "", MessageStatus.ALERT)
-                            }
-                            TYPE_RELAY_CHANGE -> {
-                                c.burned = true
-                                markGone(c.ik!!, Gone.RELAY_CHANGE)
-                                ChatMessage(p.id, false, ts, "", MessageStatus.RELAY_CHANGE)
-                            }
-                            else -> ChatMessage(p.id, false, ts, p.body.toString(Charsets.UTF_8), MessageStatus.RECEIVED)
-                        }
-                        c.messages.add(m)
-                        out.add(c to m)
-                    }
-                } catch (ex: CryptoException) {
-                    rejected++
-                }
-                box.lastSeq = r.seq
+            val box: MyBox
+            val after: Long
+            synchronized(this) {
+                ensureOpen()
+                box = c.myBox ?: return rejected
+                if (state.contacts[c.name] !== c || (c.ik == null && c.pairSecret == null)) return rejected
+                after = box.lastSeq
             }
-            save()
-            client.ack(box.boxId, box.readSeed, box.lastSeq)
-            if (!more) return rejected
+            val client = clientFor(box.relay)
+            val (recs, more) = client.fetch(box.boxId, box.readSeed, after)
+            if (recs.isEmpty()) return rejected
+            val upto = synchronized(this) {
+                ensureOpen()
+                if (state.contacts[c.name] !== c) return rejected
+                for (r in recs) {
+                    if (r.seq <= box.lastSeq) continue
+                    if (c.ik == null) {
+                        if (!completePairing(c, r.blob)) rejected++
+                        box.lastSeq = r.seq
+                        continue
+                    }
+                    try {
+                        val e = env(c)
+                        val p = decodeInner(session(c, e).decrypt(e, r.blob))
+                        val id = b64(p.id)
+                        val ts = minOf(p.ts, System.currentTimeMillis() / 1000)
+                        if ((p.type == TYPE_GROUP_TEXT || p.type == TYPE_GROUP_CTL) && id !in c.seen) {
+                            c.seen.addLast(id)
+                            while (c.seen.size > 500) c.seen.removeFirst()
+                            handleGroup(c.ik!!, p.type, p.id, ts, p.body)
+                        } else if ((p.type == TYPE_TEXT || p.type == TYPE_ALERT || p.type == TYPE_RELAY_CHANGE) && id !in c.seen) {
+                            c.seen.addLast(id)
+                            while (c.seen.size > 500) c.seen.removeFirst()
+                            val m = when (p.type) {
+                                TYPE_ALERT -> {
+                                    c.burned = true
+                                    markGone(c.ik!!, Gone.ALERT)
+                                    ChatMessage(p.id, false, ts, "", MessageStatus.ALERT)
+                                }
+                                TYPE_RELAY_CHANGE -> {
+                                    c.burned = true
+                                    markGone(c.ik!!, Gone.RELAY_CHANGE)
+                                    ChatMessage(p.id, false, ts, "", MessageStatus.RELAY_CHANGE)
+                                }
+                                else -> ChatMessage(p.id, false, ts, p.body.toString(Charsets.UTF_8), MessageStatus.RECEIVED)
+                            }
+                            c.messages.add(m)
+                            out.add(c to m)
+                        }
+                    } catch (ex: CryptoException) {
+                        rejected++
+                    }
+                    box.lastSeq = r.seq
+                }
+                save()
+                box.lastSeq
+            }
+            client.ack(box.boxId, box.readSeed, upto)
+            if (!more || upto <= after) return rejected
         }
     }
 
-    @Synchronized
     fun sendAlerts(timeoutMs: Long = 5_000, type: Byte = TYPE_ALERT): Int {
         require(type == TYPE_ALERT || type == TYPE_RELAY_CHANGE)
         val jobs = ArrayList<Pair<TheirBox, ByteArray>>()
-        for (c in state.contacts.values) {
-            val their = c.their ?: continue
-            if (!c.ready || c.burned) continue
-            try {
-                val e = env(c)
-                jobs.add(their to session(c, e).encrypt(e, encodeInner(Plain(type, randomBytes(16), System.currentTimeMillis() / 1000, ByteArray(0)))))
-            } catch (ex: Exception) {
+        synchronized(this) {
+            for (c in state.contacts.values) {
+                val their = c.their ?: continue
+                if (!c.ready || c.burned) continue
+                runCatching { jobs.add(their to seal(c, type, randomBytes(16), now(), ByteArray(0))) }
             }
+            if (jobs.isEmpty()) return 0
+            runCatching { save() }
         }
-        if (jobs.isEmpty()) return 0
-        runCatching { save() }
         val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(jobs.size, 8)) { r ->
             Thread(r, "alerte").apply { isDaemon = true }
         }
@@ -290,12 +389,15 @@ class Messenger(
         save()
     }
 
-    @Synchronized
     fun removeContact(name: String) {
-        val c = contact(name)
-        c.myBox?.let { clientFor(it.relay).deleteBox(it.boxId, it.readSeed) }
-        state.contacts.remove(name)
-        save()
+        val box = synchronized(this) {
+            val c = contact(name)
+            state.contacts.remove(name)
+            c.ik?.let { pairsChanged(it) }
+            save()
+            c.myBox
+        }
+        box?.let { runCatching { clientFor(it.relay).deleteBox(it.boxId, it.readSeed) } }
     }
 
     private fun now() = System.currentTimeMillis() / 1000
@@ -350,7 +452,7 @@ class Messenger(
     private fun ctl(g: Group, action: Byte, data: ByteArray) = GroupCodec.ctl(GroupCtl(g.id, action, g.version, data))
 
     private fun publishList(g: Group, to: Collection<ByteArray>, departure: Boolean = false) {
-        val body = ctl(g, GROUP_ACT_LIST, GroupCodec.list(GroupList(g.name, g.members, departure)))
+        val body = ctl(g, GROUP_ACT_LIST, GroupCodec.list(GroupList(g.name, g.members, departure, g.salt ?: ByteArray(GROUP_ID_LEN))))
         for (ik in to) if (active(g, ik)) enqueue(ik, TYPE_GROUP_CTL, body)
     }
 
@@ -366,7 +468,8 @@ class Messenger(
         val picked = pickReady(contactNames)
         require(picked.size >= GROUP_MIN_PICK) { tr("choisir au moins 2 contacts", "choose at least 2 contacts") }
         require(picked.size < GROUP_MAX) { tr("groupe complet : 20 membres au plus", "group full: 20 members at most") }
-        val g = Group(randomBytes(GROUP_ID_LEN), n, me)
+        val salt = randomBytes(GROUP_ID_LEN)
+        val g = Group(groupId(me, salt), n, me, salt)
         g.version = 1
         g.members = listOf(me) + picked
         state.groups[g.key] = g
@@ -385,6 +488,7 @@ class Messenger(
     @Synchronized
     fun addMembers(key: String, contactNames: Collection<String>) {
         val g = creatorGroup(key)
+        check(g.salt != null) { "groupe $key : ancien format" }
         val picked = pickReady(contactNames).filter { !g.isMember(it) }
         if (picked.isEmpty()) return
         require(g.members.size + picked.size <= GROUP_MAX) { tr("groupe complet : 20 membres au plus", "group full: 20 members at most") }
@@ -457,24 +561,31 @@ class Messenger(
         return out
     }
 
-    private fun deliver(jobs: List<Job>): List<Job> {
-        val order = jobs.toMutableList().also { it.shuffle(RNG) }
-        val failed = ArrayList<Job>()
-        for (j in order) {
+    private fun deliverGroup(msg: GroupMessage, jobs: List<Job>) {
+        for (j in jobs.toMutableList().also { it.shuffle(RNG) }) {
+            if (closed) break
             pause()
-            try {
+            val ok = runCatching {
+                ensureOpen()
                 clientFor(j.box.relay).deposit(j.box.writeId, j.blob)
-            } catch (ex: Exception) {
-                failed.add(j)
+            }.isSuccess
+            if (ok) synchronized(this) {
+                msg.retries.removeAll { it.ik.contentEquals(j.ik) }
+                msg.sent++
+                saveIfOpen()
             }
         }
-        return failed
+        synchronized(this) {
+            msg.status = if (msg.sent == 0) MessageStatus.FAILED else MessageStatus.SENT
+            saveIfOpen()
+        }
     }
 
     fun sendGroup(key: String, text: String): GroupMessage {
         val jobs = ArrayList<Job>()
         val msg: GroupMessage
         synchronized(this) {
+            ensureOpen()
             val g = group(key)
             check(!g.removed) { tr("Vous ne faites plus partie de ce groupe.", "You are no longer in this group.") }
             val body = text.toByteArray(Charsets.UTF_8)
@@ -487,36 +598,29 @@ class Messenger(
             for (c in rcpt) jobs.add(Job(c.ik!!, c.their!!, seal(c, TYPE_GROUP_TEXT, id, ts, inner)))
             msg = GroupMessage(id, true, ts, me, text, MessageStatus.SENDING)
             msg.total = jobs.size
+            jobs.forEach { msg.retries.add(Retry(it.ik, it.blob)) }
             g.seen.addLast(b64(id))
             insert(g, msg)
             save()
         }
-        finishGroup(msg, jobs, deliver(jobs), 0)
+        deliverGroup(msg, jobs)
         return msg
-    }
-
-    private fun finishGroup(msg: GroupMessage, jobs: List<Job>, failed: List<Job>, before: Int) = synchronized(this) {
-        msg.sent = before + jobs.size - failed.size
-        msg.retries.clear()
-        failed.forEach { msg.retries.add(Retry(it.ik, it.blob)) }
-        msg.status = if (msg.sent == 0) MessageStatus.FAILED else MessageStatus.SENT
-        save()
     }
 
     fun resendGroup(key: String, id: ByteArray) {
         val jobs: List<Job>
         val msg: GroupMessage
-        val before: Int
         synchronized(this) {
+            ensureOpen()
             val g = group(key)
             msg = g.messages.firstOrNull { it.outgoing && it.id.contentEquals(id) } ?: return
             if (msg.retries.isEmpty() || msg.status == MessageStatus.SENDING) return
             jobs = msg.retries.mapNotNull { r -> reachable(r.ik)?.let { Job(r.ik, it.their!!, r.blob) } }
-            before = msg.sent
+            msg.retries.removeAll { x -> jobs.none { it.ik.contentEquals(x.ik) } }
             msg.status = MessageStatus.SENDING
             save()
         }
-        finishGroup(msg, jobs, deliver(jobs), before)
+        deliverGroup(msg, jobs)
     }
 
     fun flushOutbox(): Int {
@@ -524,19 +628,25 @@ class Messenger(
         try {
             val jobs: List<Pair<OutItem, Job>>
             synchronized(this) {
+                ensureOpen()
                 val cutoff = now() - OUTBOX_SECONDS
                 if (state.outbox.removeAll { it.created < cutoff || reachable(it.ik) == null }) save()
                 jobs = state.outbox.map { it to Job(it.ik, reachable(it.ik)!!.their!!, it.blob) }
             }
             var ok = 0
             for ((item, j) in jobs.toMutableList().also { it.shuffle(RNG) }) {
+                if (closed) break
                 pause()
-                if (runCatching { clientFor(j.box.relay).deposit(j.box.writeId, j.blob) }.isSuccess) {
+                val sent = runCatching {
+                    ensureOpen()
+                    clientFor(j.box.relay).deposit(j.box.writeId, j.blob)
+                }.isSuccess
+                if (sent) {
                     synchronized(this) { state.outbox.remove(item) }
                     ok++
                 }
             }
-            if (ok > 0) synchronized(this) { save() }
+            if (ok > 0) synchronized(this) { saveIfOpen() }
             return ok
         } finally {
             flushing.set(false)
@@ -606,8 +716,8 @@ class Messenger(
         if (l.members.none { it.contentEquals(from) }) return
         val meIn = l.members.any { it.contentEquals(me) }
         if (g == null) {
-            if (!meIn || version < 1) return
-            val ng = Group(gid, l.name, from)
+            if (!meIn || version < 1 || !groupId(from, l.salt).contentEquals(gid)) return
+            val ng = Group(gid, l.name, from, l.salt)
             ng.version = version
             ng.members = l.members
             state.groups[ng.key] = ng
