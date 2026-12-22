@@ -1,7 +1,6 @@
 package app.paranoid
 
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Easing
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.runtime.Composable
@@ -24,27 +23,52 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 
 private val EASE = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
-private val EASE_IN_OUT = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
+private val DART = CubicBezierEasing(0.1f, 0.7f, 0.2f, 1f)
+
+private const val BLINK_MS = 6100L
+private const val GLANCE_MS = 7900L
 
 private val BLINK = listOf(
-    0f to 1f, 2f to 1f, 3.5f to 0.05f, 5f to 1f, 30f to 1f, 31.5f to 0.05f, 33f to 1f,
-    34.5f to 1f, 36f to 0.05f, 37.5f to 1f, 66f to 1f, 67.5f to 0.05f, 69f to 1f, 100f to 1f,
-)
-private val GLANCE = listOf(
-    0f to 0f, 6f to 0f, 14f to -46f, 28f to -46f, 40f to 46f, 56f to 46f, 66f to -18f, 72f to -18f, 82f to 0f, 100f to 0f,
+    0f to 1f, 900f to 1f, 980f to 0.05f, 1090f to 1f, 3300f to 1f, 3380f to 0.05f, 3480f to 1f,
+    3560f to 1f, 3640f to 0.05f, 3760f to 1f, 5200f to 1f, 5280f to 0.05f, 5390f to 1f, 6100f to 1f,
 )
 
-private fun keyframes(ms: Long, delay: Long, duration: Long, stops: List<Pair<Float, Float>>, ease: Easing): Float {
-    val t = ((ms - delay).coerceAtLeast(0) % duration) * 100f / duration
-    for (i in 0 until stops.size - 1) {
-        val (a, va) = stops[i]
-        val (b, vb) = stops[i + 1]
-        if (t <= b) {
-            if (b <= a) return vb
-            return va + (vb - va) * ease.transform(((t - a) / (b - a)).coerceIn(0f, 1f))
-        }
-    }
-    return stops.last().second
+private class Gaze(val at: Float, val x: Float, val y: Float)
+
+private val GLANCE = listOf(
+    Gaze(0f, -41f, -10f), Gaze(420f, -39f, -9f),
+    Gaze(530f, 39f, 9f), Gaze(1150f, 42f, 8f),
+    Gaze(1250f, 26f, -12f), Gaze(1500f, 27f, -11f),
+    Gaze(1620f, -44f, 4f), Gaze(2300f, -42f, 6f),
+    Gaze(2400f, -25f, 12f), Gaze(2620f, -23f, 12f),
+    Gaze(2740f, 32f, -9f), Gaze(3420f, 31f, -8f),
+    Gaze(3510f, 20f, -13f), Gaze(3700f, 18f, -12f),
+    Gaze(3820f, -39f, 10f), Gaze(4350f, -42f, 9f),
+    Gaze(4470f, 46f, 1f), Gaze(4720f, 44f, 1f),
+    Gaze(4830f, -46f, -2f), Gaze(5080f, -44f, -3f),
+    Gaze(5200f, 38f, 11f), Gaze(5900f, 40f, 10f),
+    Gaze(6000f, 10f, 13f), Gaze(6220f, 8f, 12f),
+    Gaze(6330f, 28f, -11f), Gaze(6950f, 29f, -11f),
+    Gaze(7070f, -30f, -12f), Gaze(7350f, -31f, -12f),
+    Gaze(7460f, 43f, 5f), Gaze(7780f, 42f, 4f),
+    Gaze(7900f, -41f, -10f),
+)
+
+private fun lidsAt(ms: Long): Float {
+    val t = (ms % BLINK_MS).toFloat()
+    val i = BLINK.indexOfLast { it.first <= t }.coerceIn(0, BLINK.size - 2)
+    val (a, va) = BLINK[i]
+    val (b, vb) = BLINK[i + 1]
+    return va + (vb - va) * EASE.transform(((t - a) / (b - a)).coerceIn(0f, 1f))
+}
+
+private fun gazeAt(ms: Long): Offset {
+    val t = (ms % GLANCE_MS).toFloat()
+    val i = GLANCE.indexOfLast { it.at <= t }.coerceIn(0, GLANCE.size - 2)
+    val a = GLANCE[i]
+    val b = GLANCE[i + 1]
+    val k = DART.transform(((t - a.at) / (b.at - a.at)).coerceIn(0f, 1f))
+    return Offset(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k)
 }
 
 private fun gradient(x: Float, y: Float, w: Float) = Brush.linearGradient(
@@ -68,18 +92,18 @@ fun EyeLogo(modifier: Modifier = Modifier) {
         while (true) withFrameMillis { ms = it - start }
     }
     Canvas(modifier.aspectRatio(1f).semantics { contentDescription = "Paranoid" }) {
-        val lids = keyframes(ms, 300, 9000, BLINK, EASE)
-        val iris = keyframes(ms, 500, 11000, GLANCE, EASE_IN_OUT)
-        scale(size.minDimension / 400f, pivot = Offset.Zero) { drawEye(lids, iris) }
+        val lids = lidsAt(ms)
+        val gaze = gazeAt(ms)
+        scale(size.minDimension / 400f, pivot = Offset.Zero) { drawEye(lids, gaze) }
     }
 }
 
-private fun DrawScope.drawEye(lids: Float, iris: Float) {
+private fun DrawScope.drawEye(lids: Float, gaze: Offset) {
     drawCircle(gradient(0f, 0f, 400f), radius = 200f, center = Offset(200f, 200f))
     scale(scaleX = 1f, scaleY = lids, pivot = Offset(200f, 200f)) {
         drawPath(EYE, Color.White)
         clipPath(EYE) {
-            translate(left = iris) {
+            translate(left = gaze.x, top = gaze.y) {
                 drawCircle(gradient(156f, 156f, 88f), radius = 44f, center = Offset(200f, 200f))
                 drawCircle(Color.White, radius = 14.8f, center = Offset(223.6f, 178.8f))
             }

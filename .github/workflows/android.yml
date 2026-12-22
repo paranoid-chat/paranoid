@@ -100,9 +100,13 @@ jobs:
             echo "::warning::APK signé avec une clé de debug : pas de release."
             exit 0
           fi
-          if gh release view "v$v" >/dev/null 2>&1; then
-            echo "Release v$v déjà publiée : augmenter versionName pour en publier une nouvelle."
-            exit 0
+          code=$(grep -oP 'versionCode = \K[0-9]+' app/build.gradle.kts)
+          if notes=$(gh release view "v$v" --json body --jq .body 2>/dev/null); then
+            if grep -qF "versionCode $code)" <<<"$notes"; then
+              echo "Release v$v (versionCode $code) déjà publiée : augmenter versionCode ou versionName pour en publier une nouvelle."
+              exit 0
+            fi
+            replace=1
           fi
           mkdir rel
           cp paranoid-*.apk rel/paranoid.apk
@@ -110,11 +114,12 @@ jobs:
           signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           cert=$("$signer" verify --print-certs rel/paranoid.apk | grep -m1 "SHA-256 digest" | sed 's/.*: //' | tr a-f A-F | sed 's/../&:/g; s/:$//')
           {
-            echo "Paranoid $v (commit ${GITHUB_SHA::7})."
+            echo "Paranoid $v (versionCode $code), commit ${GITHUB_SHA::7}."
             echo
             echo "SHA-256 de paranoid.apk : \`$(cut -d' ' -f1 rel/SHA256SUMS)\`"
             echo
             echo "SHA-256 du certificat de signature : \`$cert\` (à comparer avec *Mes infos en direct*)."
           } > rel/notes.md
+          if [ -n "${replace:-}" ]; then gh release delete "v$v" --yes --cleanup-tag; fi
           gh release create "v$v" rel/paranoid.apk rel/SHA256SUMS --target "$GITHUB_SHA" \
             --title "Paranoid $v" --notes-file rel/notes.md --latest
